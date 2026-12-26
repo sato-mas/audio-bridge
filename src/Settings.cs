@@ -1,0 +1,192 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Windows.Forms;
+using System.Web.Script.Serialization;
+using Microsoft.Win32;
+
+public class Config {
+ public bool Sender;
+ public int Port=5000, BufferMs=20;
+ public string Host,DeviceId;
+ const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
+ static readonly string FileName=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AudioBridge","settings.json");
+ public static bool Startup {
+    get { return Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,"AudioBridge",null)!=null; }
+ }
+ public void Validate() {
+    if(Port<1 || Port>65535 || BufferMs<5 || BufferMs>500)
+       throw new ArgumentException("Port must be 1-65535 and buffer must be 5-500 ms.");
+    if(Sender && (string.IsNullOrWhiteSpace(Host) || Uri.CheckHostName(Host)==UriHostNameType.Unknown || Uri.CheckHostName(Host)==UriHostNameType.IPv6))
+       throw new ArgumentException("Enter an IPv4 address or host name for Destination.");
+ }
+ public static Config Load() {
+    if(!File.Exists(FileName)) return null;
+    var c=new JavaScriptSerializer().Deserialize<Config>(File.ReadAllText(FileName));
+    if(c!=null) c.Validate();
+    return c;
+ }
+ public void Save(bool startup) {
+    Directory.CreateDirectory(Path.GetDirectoryName(FileName));
+    string temp=FileName+"."+Guid.NewGuid()+".tmp";
+    try {
+       File.WriteAllText(temp,new JavaScriptSerializer().Serialize(this));
+       using(var key=Registry.CurrentUser.CreateSubKey(RunKey)) {
+          string old=key.GetValue("AudioBridge") as string;
+          string value=startup?"\""+Application.ExecutablePath+"\"":null;
+          if(old!=value) SetRun(key,value);
+          try {
+             if(File.Exists(FileName)) File.Replace(temp,FileName,null);
+             else File.Move(temp,FileName);
+          } catch { if(old!=value) SetRun(key,old); throw; }
+       }
+    } finally { if(File.Exists(temp)) File.Delete(temp); }
+ }
+ static void SetRun(RegistryKey key,string value) {
+    if(value==null) key.DeleteValue("AudioBridge",false);
+    else key.SetValue("AudioBridge",value);
+ }
+}
+
+partial class Program {
+ class CopyButton:Button {
+    readonly Timer reset=new Timer {Interval=1500};
+    bool copied;
+    public CopyButton(string ip) {
+       AccessibleName="Copy IP address "+ip;
+       FlatStyle=FlatStyle.Flat;
+       FlatAppearance.BorderSize=0;
+       FlatAppearance.MouseOverBackColor=Color.FromArgb(230,235,240);
+       reset.Tick+=delegate { reset.Stop(); copied=false; Invalidate(); };
+       Click+=delegate {
+          try {
+             Clipboard.SetText(ip);
+             copied=true; Invalidate(); reset.Stop(); reset.Start();
+          } catch(Exception e) { MessageBox.Show(e.Message,"Copy IP address"); }
+       };
+    }
+    protected override void Dispose(bool disposing) {
+       if(disposing) reset.Dispose();
+       base.Dispose(disposing);
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+       base.OnPaint(e);
+       var g=e.Graphics;
+       g.SmoothingMode=SmoothingMode.AntiAlias;
+       g.ScaleTransform(Width/32f,Height/32f);
+       using(var pen=new Pen(copied?(BackColor.GetBrightness()<0.5?Color.LightGreen:Color.SeaGreen):ForeColor,1.7f)) {
+          pen.LineJoin=LineJoin.Round;
+          if(copied) g.DrawLines(pen,new Point[]{new Point(8,16),new Point(14,22),new Point(24,10)});
+          else {
+             g.DrawLines(pen,new Point[]{new Point(10,19),new Point(8,19),new Point(8,7),new Point(19,7),new Point(19,10)});
+             g.DrawRectangle(pen,12,11,11,13);
+          }
+       }
+    }
+ }
+ partial class Settings:Form {
+    readonly ToolTip tips=new ToolTip {AutoPopDelay=10000};
+    readonly ComboBox device=new DeviceBox {DropDownStyle=ComboBoxStyle.DropDownList};
+    readonly RadioButton sender=new RadioButton {Text="Sender"};
+    readonly RadioButton receiver=new RadioButton {Text="Receiver"};
+    readonly TextBox destination=new TextBox();
+    readonly NumericUpDown port=new NumericUpDown {Minimum=1,Maximum=65535};
+    readonly NumericUpDown buffer=new NumericUpDown {Minimum=5,Maximum=500};
+    readonly CheckBox startup=new CheckBox {Text="Start with Windows"};
+    readonly Label appName=new Label {Text="AudioBridge v"+typeof(Program).Assembly.GetName().Version.ToString(3),TextAlign=ContentAlignment.MiddleLeft};
+    readonly System.Collections.Generic.List<string> ids=new System.Collections.Generic.List<string>();
+    T Put<T>(T control,int x,int y,int w,int h) where T:Control {
+       control.SetBounds(x,y,w,h); Controls.Add(control); return control;
+    }
+    Label Caption(string text,int y) {
+       return Put(new Label {Text=text,TextAlign=ContentAlignment.MiddleLeft},22,y,118,28);
+    }
+    void AddDevice(string name,string key) {
+       ids.Add(key); device.Items.Add(name);
+       device.DropDownWidth=Math.Max(device.DropDownWidth,Math.Min(800,TextRenderer.MeasureText(name,Font).Width+40));
+    }
+    public Settings(Config c,Icon icon) {
+       SuspendLayout();
+       Text="AudioBridge Settings"; Icon=icon;
+       StartPosition=FormStartPosition.CenterScreen;
+       Font=new Font("Segoe UI",10);
+       BackColor=Color.White;
+       FormBorderStyle=FormBorderStyle.FixedDialog;
+       MaximizeBox=MinimizeBox=false;
+       AutoScaleDimensions=new SizeF(96,96); AutoScaleMode=AutoScaleMode.Dpi;
+       Caption("Mode",26);
+       Put(sender,148,26,114,28); Put(receiver,270,26,125,28);
+       Caption("Local IP",69);
+       var addresses=Put(new Panel {AutoScroll=true},148,66,350,34);
+       int row=0;
+       foreach(var nic in NetworkInterface.GetAllNetworkInterfaces()) {
+          if(nic.OperationalStatus!=OperationalStatus.Up || nic.NetworkInterfaceType==NetworkInterfaceType.Loopback) continue;
+          foreach(var u in nic.GetIPProperties().UnicastAddresses) {
+             if(u.Address.AddressFamily!=AddressFamily.InterNetwork || IPAddress.IsLoopback(u.Address)) continue;
+             string ip=u.Address.ToString();
+             if(ip.StartsWith("169.254.")) continue;
+             var label=new Label {Text=ip+"  ("+nic.Name+")",AutoEllipsis=true,UseMnemonic=false,TextAlign=ContentAlignment.MiddleLeft};
+             label.SetBounds(0,row,296,32); addresses.Controls.Add(label);
+             tips.SetToolTip(label,label.Text);
+             var copy=new CopyButton(ip);
+             copy.SetBounds(300,row,32,32); addresses.Controls.Add(copy);
+             tips.SetToolTip(copy,"Copy IP address");
+             row+=34;
+          }
+       }
+       if(row==0) addresses.Controls.Add(new Label {Text="Not connected",AutoSize=true,Top=5});
+       addresses.Height=Math.Max(34,Math.Min(102,row));
+       int y=addresses.Bottom+40;
+       Caption("Destination",y); Put(destination,156,y+4,330,28); destination.Text=c.Host;
+       y+=46; Caption("Port",y); Put(port,156,y+4,114,28); port.Value=c.Port;
+       y+=66; Caption("Device",y); Put(device,154,y,334,28);
+       AddDevice("Default Device",null);
+       try { Enumerate((Devices)new Enumerator(),AddDevice); }
+       catch(System.Runtime.InteropServices.COMException ex) { tips.SetToolTip(device,ex.Message); }
+       if(!ids.Contains(c.DeviceId)) AddDevice("Unavailable: "+c.DeviceId,c.DeviceId);
+       device.SelectedIndex=ids.IndexOf(c.DeviceId);
+       y+=46;
+       var caption=Caption("Buffer (ms)",y);
+       Put(buffer,156,y+4,114,28); buffer.Value=c.BufferMs;
+       const string advice="Recommended buffer size:\nWired LAN: 10 ms\nWi-Fi: 20 ms\n\nIncrease the buffer if audio drops out.";
+       tips.SetToolTip(buffer,advice); tips.SetToolTip(caption,advice);
+       sender.CheckedChanged+=delegate { destination.Enabled=sender.Checked; buffer.Enabled=!sender.Checked; };
+       sender.Checked=c.Sender; receiver.Checked=!c.Sender;
+       destination.Enabled=c.Sender; buffer.Enabled=!c.Sender;
+       y+=51;
+       Put(appName,48,y,446,26);
+       y+=38;
+       Put(startup,24,y+3,174,28); startup.Checked=Config.Startup;
+       var apply=Put(new ActionButton {Text="Apply"},204,y,90,34);
+       var ok=Put(new ActionButton {Text="OK"},304,y,90,34);
+       var cancel=Put(new ActionButton {Text="Cancel",DialogResult=DialogResult.Cancel},404,y,90,34);
+       ok.Primary=true;
+       AcceptButton=ok; CancelButton=cancel;
+       apply.Click+=delegate { Commit(); };
+       ok.Click+=delegate { if(Commit()) DialogResult=DialogResult.OK; };
+       ClientSize=new Size(518,y+54);
+       InitTheme(addresses);
+       ResumeLayout(true);
+    }
+    bool Commit() {
+       try {
+          var next=new Config {Sender=sender.Checked,Host=destination.Text.Trim(),Port=(int)port.Value,
+                               DeviceId=ids[device.SelectedIndex],BufferMs=(int)buffer.Value};
+          next.Validate();
+          ApplyConfig(next,startup.Checked);
+          return true;
+       } catch(Exception e) {
+          MessageBox.Show(this,e.Message,"AudioBridge",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+          return false;
+       }
+    }
+    protected override void Dispose(bool disposing) {
+       if(disposing) tips.Dispose();
+       base.Dispose(disposing);
+    }
+ }
+}

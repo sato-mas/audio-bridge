@@ -1,0 +1,12 @@
+/dist/
+/artifacts/
+/backups/
+.vs/
+.vscode/
+*.user
+*.suo
+*.exe
+*.pdb
+*.zip
+Thumbs.db
+Desktop.ini

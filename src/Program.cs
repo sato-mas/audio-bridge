@@ -1,0 +1,524 @@
+using System;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Diagnostics;
+
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+
+partial class Program {
+ [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+ [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+ static volatile bool quit;
+ static Devices devices;
+ static string id;
+ static int delay=20;
+ static bool diagnostic, showStats;
+ static int Peak(byte[] data,int bytes,int peak) {
+    for(int i=0;i<bytes;i+=2) peak=Math.Max(peak,Math.Abs((int)BitConverter.ToInt16(data,i)));
+    return peak;
+ }
+ static void CheckAudio() {
+    diagnostic=true; showStats=true;
+    using(UdpClient rx=new UdpClient(new IPEndPoint(IPAddress.Loopback,0)))
+    using(UdpClient tx=new UdpClient()) {
+       tx.Connect((IPEndPoint)rx.Client.LocalEndPoint);
+       Exception error=null;
+       Thread worker=new Thread(delegate() {
+          try { Run(true,tx,false); } catch(Exception ex){ error=ex; }
+       });
+       worker.Start();
+       try { Run(false,rx,false); } finally { quit=true; worker.Join(); }
+       if(error!=null) throw error;
+    }
+ }
+ [DllImport("ole32.dll")] static extern int PropVariantClear(ref Variant v);
+ static Device Select() {
+    Device d;
+    if(id==null) devices.GetDefaultAudioEndpoint(0,1,out d);
+    else devices.GetDevice(id,out d);
+    return d;
+ }
+ static string Id(Device d) { string s; d.GetId(out s); return s; }
+ static void List() { Enumerate(devices,delegate(string name,string key){Console.WriteLine("{0}\n  {1}",name,key);}); }
+ static void Enumerate(Devices source,Action<string,string> add) {
+    Collection list; int count;
+    source.EnumAudioEndpoints(0,1,out list);
+    list.Count(out count);
+    for(int i=0;i<count;i++) {
+       Device d; Properties p; Variant v;
+       list.Item(i,out d); d.OpenPropertyStore(0,out p);
+       Key k=new Key {fmt=new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"),pid=14};
+       p.Value(ref k,out v);
+       try { add(v.type==31?Marshal.PtrToStringUni(v.value):"Device",Id(d)); }
+       finally { PropVariantClear(ref v); }
+    }
+    if(count==0) Console.WriteLine("No active playback devices.");
+ }
+ public const int Packet=960, Header=12;
+ static void Run(bool send, UdpClient udp, bool probe) {
+    bool fineTimer=timeBeginPeriod(1)==0;
+    try { RunAudio(send,udp,probe); }
+    finally { if(fineTimer) timeEndPeriod(1); }
+ }
+ static void RunAudio(bool send,UdpClient udp,bool probe) {
+    Device dev=Select();
+    string current=Id(dev);
+    Client c=null; object service=null, sessionControl=null;
+    try {
+       Guid iid=typeof(Client).GUID;
+       dev.Activate(ref iid,23,IntPtr.Zero,out c);
+       Format f=new Format {tag=1,channels=2,rate=48000,bytes=192000,align=4,bits=16};
+       c.Initialize(0,0x88000000u | (send?0x20000u:0),300000,0,ref f,IntPtr.Zero);
+       int capacity; c.Size(out capacity);
+       iid=(send?typeof(Capture):typeof(Render)).GUID;
+       c.Service(ref iid,out service);
+       byte[] data=new byte[capacity*4];
+       StreamBuffer stream=new StreamBuffer(delay);
+       IPEndPoint peer=new IPEndPoint(IPAddress.Any,0);
+       if(!send) {
+          try {
+             iid=typeof(AudioSession).GUID;
+             c.Service(ref iid,out sessionControl);
+             AudioSession session=(AudioSession)sessionControl;
+             session.SetDisplayName("AudioBridge",IntPtr.Zero);
+             session.SetIconPath(typeof(Program).Assembly.Location+",0",IntPtr.Zero);
+             if(probe) {
+                string path; session.GetIconPath(out path);
+                Console.WriteLine("Mixer icon: "+path);
+             }
+          } catch(COMException e) { Console.Error.WriteLine("Mixer: "+e.Message); }
+       }
+       c.Start();
+       retrying=false;
+       Console.WriteLine("{0} {1}, WASAPI buffer {2} frames",send?"Capture":"Render",current,capacity);
+       Stopwatch timer=Stopwatch.StartNew();
+       Stopwatch total=Stopwatch.StartNew();
+       int peak=0, sample=0;
+       while(!quit) {
+          int n; IntPtr ptr;
+          if(send) {
+             Capture input=(Capture)service;
+             input.Next(out n);
+             if(n>0) {
+                int flags;
+                input.GetBuffer(out ptr,out n,out flags,IntPtr.Zero,IntPtr.Zero);
+                try {
+                   if((flags&2)!=0) Array.Clear(data,0,n*4);
+                   else Marshal.Copy(ptr,data,0,n*4);
+                } finally { input.ReleaseBuffer(n); }
+                if(showStats) peak=Peak(data,n*4,peak);
+                if(!probe) stream.Send(udp,data,n*4);
+                if(timer.ElapsedMilliseconds<1000) continue;
+             }
+          } else {
+             Render output=(Render)service;
+             for(int i=0;!probe && i<64 && udp.Available>0;i++) stream.Push(udp.Receive(ref peer));
+             c.Padding(out n);
+             n=Math.Min(capacity,720)-n;
+             if(n>0) {
+                stream.Read(data,n*4);
+                if(showStats) peak=Peak(data,n*4,peak);
+                if(diagnostic) {
+                   // Measure received PCM but never feed it back to the speaker.
+                   Array.Clear(data,0,n*4);
+                   for(int j=0;j<n;j++,sample++) {
+                      int t=sample-14400;
+                      if(t<0 || t>=12000) continue;
+                      short v=(short)(1500*Math.Sin(2*Math.PI*600*t/48000)*Math.Min(1,Math.Min(t,12000-t)/480.0));
+                      data[4*j]=data[4*j+2]=(byte)v;
+                      data[4*j+1]=data[4*j+3]=(byte)(v>>8);
+                   }
+                }
+                output.GetBuffer(n,out ptr);
+                try { Marshal.Copy(data,0,ptr,n*4); }
+                finally { output.ReleaseBuffer(n,0); }
+             }
+          }
+          if(probe && timer.ElapsedMilliseconds>=200) break;
+          if(timer.ElapsedMilliseconds>=1000) {
+             if(showStats) Console.WriteLine("{0} packets={1} peak={2}/32768 {3}",send?"TX":"RX",stream.Packets,peak,send?udp.Client.RemoteEndPoint.ToString():peer.ToString()+stream.Stats);
+             stream.Packets=0; peak=0;
+             if(diagnostic && total.ElapsedMilliseconds>=2000) break;
+             timer.Restart();
+             if(id==null) {
+                Device active=Select();
+                try { if(Id(active)!=current) break; }
+                finally { Marshal.ReleaseComObject(active); }
+             }
+          }
+          Thread.Sleep(1);
+       }
+       c.Stop();
+    } finally {
+       if(sessionControl!=null) Marshal.ReleaseComObject(sessionControl);
+       if(service!=null) Marshal.ReleaseComObject(service);
+       if(c!=null) Marshal.ReleaseComObject(c);
+       Marshal.ReleaseComObject(dev);
+    }
+ }
+ static volatile bool retrying;
+ static void StreamAudio(bool send,UdpClient udp) {
+    while(!quit) {
+       try { Run(send,udp,false); }
+       catch(COMException e) {
+          retrying=true;
+          Console.Error.WriteLine("WASAPI 0x{0:X}: {1}. Retrying...",e.ErrorCode,e.Message);
+          for(int i=0;i<15 && !quit;i++) Thread.Sleep(100);
+       }
+    }
+ }
+ [DllImport("kernel32.dll")] static extern bool AttachConsole(uint processId);
+ [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int handle);
+ [DllImport("kernel32.dll")] static extern bool SetStdHandle(int handle,IntPtr value);
+ [DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
+ static bool AttachCli() {
+    // Preserve redirected stdout/stderr when attaching to an interactive shell.
+    IntPtr input=GetStdHandle(-10), output=GetStdHandle(-11), error=GetStdHandle(-12);
+    bool saveIn=GetFileType(input)==1 || GetFileType(input)==3;
+    bool saveOut=GetFileType(output)==1 || GetFileType(output)==3;
+    bool saveError=GetFileType(error)==1 || GetFileType(error)==3;
+    bool attached=AttachConsole(uint.MaxValue);
+    if(saveIn) SetStdHandle(-10,input);
+    if(saveOut) SetStdHandle(-11,output);
+    if(saveError) SetStdHandle(-12,error);
+    return attached;
+ }
+ static string QuitName {
+    get {
+       using(var user=System.Security.Principal.WindowsIdentity.GetCurrent())
+          return @"Local\AudioBridge.Quit."+user.User.Value;
+    }
+ }
+ static int RequestQuit() {
+    EventWaitHandle signal;
+    if(!EventWaitHandle.TryOpenExisting(QuitName,out signal)) {
+       Console.WriteLine("No running AudioBridge instance.");
+       return 0;
+    }
+    using(signal) signal.Set();
+    Console.WriteLine("Quit requested for all AudioBridge instances in this session.");
+    return 0;
+ }
+ static EventWaitHandle ListenForQuit() {
+    return new EventWaitHandle(false,EventResetMode.ManualReset,QuitName);
+ }
+ static void ReadQuitKey() {
+    try {
+       while(!quit) {
+          int key=Console.IsInputRedirected?Console.In.Read():Console.ReadKey(true).KeyChar;
+          if(key<0) return;
+          if(key=='q' || key=='Q') { quit=true; return; }
+       }
+    } catch(System.IO.IOException) { }
+      catch(InvalidOperationException) { }
+ }
+ [STAThread]
+ static int Main(string[] args) {
+    bool gui=args.Length==0 || Array.IndexOf(args,"--tray")>=0;
+    try {
+       if(args.Length==0) { RunTray(null); return 0; }
+       bool attached=!gui && AttachCli();
+       if(args.Length==1 && args[0]=="quit") return RequestQuit();
+       if(!gui) devices=(Devices)new Enumerator();
+       string cmd=args[0];
+       if(cmd=="devices"){ List(); return 0; }
+       if(cmd=="check"){ CheckAudio(); return 0; }
+       if(cmd=="probe"){ Run(true,null,true); Run(false,null,true); return 0; }
+       if(cmd=="test"){ StreamBuffer.Test(); return 0; }
+       bool send=cmd=="send";
+       if(!send && cmd!="receive") {
+          Console.WriteLine("AudioBridge quit | devices | check | probe | test | send --host IP [--port 5000] [--device ID] [--stats | --tray] | receive [--port 5000] [--buffer-ms 20] [--device ID] [--stats | --tray]");
+          return cmd=="help"||cmd=="--help"?0:1;
+       }
+       bool tray=false;
+       int port=5000; string host=null;
+       for(int i=1;i<args.Length;i++) {
+          if(args[i]=="--tray") { tray=true; continue; }
+          if(args[i]=="--stats") { showStats=true; continue; }
+          if(i+1>=args.Length) throw new ArgumentException("Missing value: "+args[i]);
+          string v=args[i+1];
+          if(args[i]=="--port") port=int.Parse(v);
+          else if(args[i]=="--device") id=v;
+          else if(send && args[i]=="--host") host=v;
+          else if(!send && args[i]=="--buffer-ms") delay=int.Parse(v);
+          else throw new ArgumentException("Unknown option: "+args[i]);
+          i++;
+       }
+       if(port<1||port>65535||delay<5||delay>500||(send && string.IsNullOrWhiteSpace(host))) throw new ArgumentException("Check host, port (1-65535), buffer (5-500 ms)");
+       if(tray && showStats) throw new ArgumentException("--stats requires console mode. Remove --tray or --stats.");
+
+       if(tray) {
+          RunTray(new Config {Sender=send,Host=host,Port=port,DeviceId=id,BufferMs=delay});
+          return 0;
+       }
+       using(var stop=ListenForQuit())
+       using(UdpClient udp=new UdpClient(send?0:port)) {
+          if(send) udp.Connect(host,port);
+          if(attached) Console.CancelKeyPress+=(s,e)=>{ e.Cancel=true; quit=true; };
+          // A GUI executable may already have returned the interactive prompt.
+          // Read terminal keys only with a waiting output pipeline.
+          bool keys=GetFileType(GetStdHandle(-10))==3 ||
+                    (attached && !Console.IsInputRedirected && GetFileType(GetStdHandle(-11))==3);
+          Console.WriteLine("UDP {0}. {1}",port,keys?"Press Q to quit.":"Run AudioBridge.exe quit to stop.");
+          if(keys) new Thread(ReadQuitKey) { IsBackground=true }.Start();
+          var watch=ThreadPool.RegisterWaitForSingleObject(stop,delegate { quit=true; },null,Timeout.Infinite,true);
+          try { StreamAudio(send,udp); }
+          finally { watch.Unregister(null); }
+       }
+       return 0;
+    } catch(Exception e){
+       if(gui) System.Windows.Forms.MessageBox.Show(e.Message,"AudioBridge");
+       else Console.Error.WriteLine(e.Message);
+       return 1;
+    }
+ }
+}
+
+class StreamBuffer {
+ const int P=Program.Packet,H=Program.Header;
+ readonly byte[] packet=new byte[P+H];
+ readonly byte[] ring;
+ readonly int target;
+ public int Packets;
+ int used,head,count,seq,session,expected;
+ bool initialized,playing;
+ readonly Stopwatch age=new Stopwatch();
+ public StreamBuffer(int ms) {
+    target=ms*192;
+    ring=new byte[target+19200];
+    packet[0]=65; packet[1]=66; packet[2]=49; packet[3]=0;
+    BitConverter.GetBytes(Guid.NewGuid().GetHashCode()).CopyTo(packet,4);
+ }
+ public void Send(UdpClient udp,byte[] src,int length) {
+    for(int i=0;i<length;) {
+       int n=Math.Min(length-i,P-used);
+       Buffer.BlockCopy(src,i,packet,H+used,n);
+       used+=n; i+=n;
+       if(used==P) {
+          BitConverter.GetBytes(seq++).CopyTo(packet,8);
+          udp.Send(packet,packet.Length); Packets++;
+          used=0;
+       }
+    }
+ }
+ void Append(byte[] data) {
+    if(count+P>ring.Length) Skip(P);
+    int tail=(head+count)%ring.Length;
+    int first=Math.Min(P,ring.Length-tail);
+    if(data==null) {
+       Array.Clear(ring,tail,first); Array.Clear(ring,0,P-first);
+    } else {
+       Buffer.BlockCopy(data,H,ring,tail,first);
+       Buffer.BlockCopy(data,H+first,ring,0,P-first);
+    }
+    count+=P;
+ }
+ void Skip(int n){ head=(head+n)%ring.Length; count-=n; }
+ public void Push(byte[] data) {
+    if(data.Length!=P+H || BitConverter.ToInt32(data,0)!=0x314241) return;
+    int s=BitConverter.ToInt32(data,4), number=BitConverter.ToInt32(data,8);
+    int gap=unchecked(number-expected);
+    if(!initialized || session!=s || age.ElapsedMilliseconds>250 || gap>10) {
+       initialized=true; session=s; count=head=0; playing=false; ResetClock();
+    } else {
+       if(gap<0) return;
+       while(gap-->0) Append(null);
+    }
+    Packets++; age.Restart();
+    expected=unchecked(number+1);
+    Append(data);
+    if(count>target+5760) {
+       while(count>target+5760) Skip(P);
+       ResetClock();
+    }
+ }
+ // Stereo frames at 48 kHz. A 16-tap windowed sinc uses eight frames of
+ // fixed delay so interpolation never needs data from the next datagram.
+ const int Phases=512, Taps=16;
+ static readonly float[] kernels=BuildKernels();
+ static float[] BuildKernels() {
+    var table=new float[Phases*Taps];
+    for(int p=0;p<Phases;p++) {
+       double sum=0;
+       for(int i=0;i<Taps;i++) {
+          double x=Math.PI*(i-7-p/(double)Phases);
+          double w=0.42+0.5*Math.Cos(x/8)+0.08*Math.Cos(x/4);
+          double k=x==0?1:w*Math.Sin(x)/x;
+          table[p*Taps+i]=(float)k;
+          sum+=k;
+       }
+       for(int i=0;i<Taps;i++) table[p*Taps+i]/=(float)sum;
+    }
+    return table;
+ }
+ double phase,filteredMs,integral,ppm;
+ int history;
+ public string Stats {
+    get { return string.Format(" buffer={0:F1}ms correction={1:+0;-0;0}ppm",count/192.0,ppm); }
+ }
+ void ResetClock() {
+    phase=filteredMs=integral=ppm=0;
+    history=0;
+ }
+ static double Limit(double x) { return Math.Max(-500,Math.Min(500,x)); }
+ // Filter bursty packet arrivals over 1.5 seconds. The proportional term
+ // steers the queue back to its target, the integral learns steady drift.
+ double Rate(double errorMs,double seconds) {
+    filteredMs+=(errorMs-filteredMs)*seconds/(1.5+seconds);
+    double candidate=integral+filteredMs*seconds*2;
+    double control=filteredMs*150+candidate;
+    if(Math.Abs(control)<=500 || control*filteredMs<0) integral=Limit(candidate);
+    ppm=Limit(filteredMs*150+integral);
+    return 1+ppm*0.000001;
+ }
+ static void WriteSample(byte[] dst,int pos,double value) {
+    int v=(int)Math.Round(value);
+    v=Math.Max(-32768,Math.Min(32767,v));
+    dst[pos]=(byte)v; dst[pos+1]=(byte)(v>>8);
+ }
+ void Interpolate(byte[] dst,int pos,int frame,double fraction) {
+    int kernel=(int)(fraction*Phases)*Taps;
+    int first=Math.Max(0,Taps-1-frame-history);
+    int offset=head+(frame+first-Taps+1)*4;
+    if(offset<0) offset+=ring.Length;
+    if(offset>=ring.Length) offset-=ring.Length;
+    double left=0,right=0;
+    for(int i=first;i<Taps;i++) {
+       double k=kernels[kernel+i];
+       left+=k*(short)(ring[offset]|ring[offset+1]<<8);
+       right+=k*(short)(ring[offset+2]|ring[offset+3]<<8);
+       offset+=4;
+       if(offset==ring.Length) offset=0;
+    }
+    WriteSample(dst,pos,left); WriteSample(dst,pos+2,right);
+ }
+ public void Read(byte[] dst,int length) {
+    // Keep at least one packet in reserve for short buffer settings.
+    int reserve=Math.Min(length,1920)+P;
+    int goal=Math.Max(target,reserve);
+    if(!playing && count<goal) { Array.Clear(dst,0,length); return; }
+    playing=true;
+    // An extra millisecond of headroom absorbs fractional drift at the packet boundary.
+    int desired=Math.Max(target,reserve+192);
+    double rate=Rate((count-desired)/192.0,length/192000.0);
+    int frames=count/4, written=0;
+    double cursor=phase;
+    while(written<length && (int)cursor<frames) {
+       int index=(int)cursor;
+       Interpolate(dst,written,index,cursor-index);
+       cursor+=rate;
+       written+=4;
+    }
+    int consumed=Math.Min(frames,(int)cursor);
+    Skip(consumed*4);
+    history=Math.Min(Taps-1,history+consumed);
+    phase=cursor-consumed;
+    if(written<length || phase>=1) {
+       Array.Clear(dst,written,length-written);
+       playing=false;
+       ResetClock();
+    }
+ }
+ static void TestDrift(int drift) {
+    // Accelerated one-hour run: 10 ms render periods and 5 ms UDP packets.
+    // Exercise the actual controller, with a one-packet delay every 37 ticks.
+    var b=new StreamBuffer(20);
+    double queued=960,low=double.MaxValue,high=0,total=0;
+    long received=0;
+    for(int tick=0;tick<360000;tick++) {
+       long due=(long)Math.Floor(tick*2*(1+drift*1e-6)+0.5);
+       if(tick>0 && tick%37==0) due--;
+       queued+=(due-received)*240;
+       received=due;
+       double rate=b.Rate((queued-960)/48,0.01);
+       low=Math.Min(low,queued/48);
+       high=Math.Max(high,queued/48);
+       queued-=480*rate;
+       if(tick>=300000) total+=b.ppm;
+    }
+    double mean=total/60000;
+    Console.WriteLine("Drift {0} ppm: queue {1:F2}-{2:F2} ms, mean correction {3:F2} ppm",drift,low,high,mean);
+    if(low<10.01 || high>45 || Math.Abs(mean-drift)>10) throw new Exception("Clock instability");
+ }
+ static void TestPcmDrift(int ms,int drift) {
+    var b=new StreamBuffer(ms);
+    byte[] packet=(byte[])b.packet.Clone(), output=new byte[1920];
+    // 1 kHz aligns with each 5 ms packet. Compare the actual PCM against
+    // the continuous waveform at the fractional source position.
+    double omega=Math.PI/24;
+    for(int j=0;j<240;j++) WriteSample(packet,H+j*4,16000*Math.Sin(omega*j));
+    int seq=0;
+    for(int tick=0;tick<3000;tick++) {
+       int due=Math.Max(ms/5,3)+(int)Math.Floor(tick*2*(1+drift*1e-6)+0.5);
+       while(seq<due) {
+          BitConverter.GetBytes(seq++).CopyTo(packet,8);
+          b.Push(packet);
+       }
+       double start=seq*240-b.count/4+b.phase-8;
+       b.Read(output,output.Length);
+       if(!b.playing) throw new Exception("PCM drift underrun "+tick+" "+ms+" "+drift+" "+(seq*240-start-8));
+       for(int i=16;i<480;i+=17) {
+          double expected=16000*Math.Sin(omega*(start+i*(1+b.ppm*1e-6)));
+          if(Math.Abs(BitConverter.ToInt16(output,4*i)-expected)>12 || BitConverter.ToInt16(output,4*i+2)!=0)
+             throw new Exception("PCM phase or channel error");
+       }
+    }
+    Console.WriteLine("PASS: {0} ms, {1} ppm, 30 s PCM",ms,drift);
+ }
+ static void TestInterpolation() {
+    foreach(int direction in new[]{-1,1}) {
+       var b=new StreamBuffer(20);
+       byte[] p=(byte[])b.packet.Clone(), dst=new byte[1920];
+       int seq=0;
+       for(int tick=0;tick<1200;tick++) {
+          int due=4+tick*2+(tick>=5?direction:0);
+          while(seq<due) {
+             BitConverter.GetBytes(seq++).CopyTo(p,8);
+             for(int j=H;j<p.Length;j+=4) {
+                WriteSample(p,j,12000);
+                WriteSample(p,j+2,-7000);
+             }
+             b.Push(p);
+          }
+          b.Read(dst,dst.Length);
+          if(!b.playing) throw new Exception("Unexpected underflow");
+          for(int i=tick==0?64:0;i<dst.Length;i+=4)
+             if(BitConverter.ToInt16(dst,i)!=12000 || BitConverter.ToInt16(dst,i+2)!=-7000)
+                throw new Exception("Stereo interpolation mismatch");
+       }
+       if(direction*b.ppm<=0) throw new Exception("Wrong correction direction");
+       for(int i=0;i<6;i++) b.Read(dst,dst.Length);
+       if(b.playing || b.phase!=0 || b.ppm!=0) throw new Exception("Reset failure");
+    }
+    Console.WriteLine("PASS: stereo interpolation, wraparound, underrun reset");
+ }
+ public static void Test() {
+    TestInterpolation();
+    foreach(int ms in new[]{5,10,20}) foreach(int d in new[]{-300,300}) TestPcmDrift(ms,d);
+    foreach(int drift in new[]{-300,-100,0,100,300}) TestDrift(drift);
+    using(UdpClient rx=new UdpClient(new IPEndPoint(IPAddress.Loopback,0)))
+    using(UdpClient tx=new UdpClient()) {
+       rx.Client.ReceiveTimeout=2000;
+       tx.Connect((IPEndPoint)rx.Client.LocalEndPoint);
+       IPEndPoint ep=null;
+       StreamBuffer b=new StreamBuffer(20);
+       byte[] src=new byte[P*4],dst=new byte[src.Length];
+       Random r=new Random(7);
+       byte[] tail=new byte[32];
+       for(int j=0;j<100;j++) {
+          r.NextBytes(src); b.Send(tx,src,src.Length);
+          for(int i=0;i<4;i++) {
+             byte[] p=rx.Receive(ref ep);
+             if(j!=1 || i!=1) { b.Push(p); b.Push(p); }
+             else Array.Clear(src,P,P);
+          }
+          b.Read(dst,dst.Length);
+          for(int i=0;i<src.Length;i++) if((i<32?tail[i]:src[i-32])!=dst[i]) throw new Exception("PCM mismatch");
+          Buffer.BlockCopy(src,src.Length-32,tail,0,32);
+       }
+       Console.WriteLine("PASS: 400 UDP packets, PCM, loss, duplicates, ring wrap");
+    }
+ }
+}
