@@ -1,4 +1,4 @@
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /define:TRAY_TEST /win32icon:assets\AudioBridge.ico /out:artifacts\TrayTest.exe src\*.cs /reference:System.Web.Extensions.dll
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /define:TRAY_TEST /win32icon:assets\AudioBridge.ico /out:artifacts\TrayTest.exe src\*.cs artifacts\Version.cs /reference:System.Web.Extensions.dll
 $ErrorActionPreference="Stop"
 if($LASTEXITCODE){throw "compile"}
 $children=foreach($line in 'receive --port 49184 --tray','send --tray --host 127.0.0.1 --port 49185'){

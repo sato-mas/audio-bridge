@@ -1,0 +1,56 @@
+name: Build and release AudioBridge
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build Windows executable
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            ./build.ps1 -Tag $env:GITHUB_REF_NAME
+          } else {
+            ./build.ps1
+          }
+      - name: Test UDP, PCM and clock correction
+        shell: pwsh
+        run: |
+          ./dist/AudioBridge.exe test | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'Audio tests failed' }
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: audio-bridge-windows
+          path: dist/AudioBridge.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: windows
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: audio-bridge-windows
+      - name: Publish tested executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" AudioBridge.exe --verify-tag --generate-notes --title "AudioBridge $GITHUB_REF_NAME"

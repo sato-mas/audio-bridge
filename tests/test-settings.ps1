@@ -5,7 +5,7 @@ try {
   (Get-Content src\Settings.cs -Raw).Replace('Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)','AppDomain.CurrentDomain.BaseDirectory').Replace('using(var key=Registry.CurrentUser.CreateSubKey(RunKey))','using(RegistryKey key=null)').Replace('string old=key.GetValue("AudioBridge") as string;', 'string old=null;') | Set-Content "$dir\Settings.cs"
   (Get-Content src\Program.cs -Raw).Replace('static int Main(string[] args)', 'static int Original(string[] args)') | Set-Content "$dir\Program.cs"
   (Get-Content tests/TestSettings.cs -Raw).Replace('static int TestSettings()', 'static int Main()') | Set-Content "$dir\Test.cs"
-  & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /out:"$dir\Test.exe" src\Wasapi.cs "$dir\Program.cs" src\Tray.cs src\Theme.cs "$dir\Settings.cs" "$dir\Test.cs" /reference:System.Web.Extensions.dll
+  & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /out:"$dir\Test.exe" src\Wasapi.cs "$dir\Program.cs" src\Tray.cs src\Theme.cs "$dir\Settings.cs" "$dir\Test.cs" artifacts\Version.cs /reference:System.Web.Extensions.dll
   if($LASTEXITCODE){throw "compile"}
   & "$dir\Test.exe"
   if($LASTEXITCODE){throw "test failed"}
