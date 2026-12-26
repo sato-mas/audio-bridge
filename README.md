@@ -12,6 +12,20 @@ Listen to audio from one Windows 11 PC on another over your LAN. Playback contin
 
 **[Download the latest AudioBridge.exe](https://github.com/sato-mas/audio-bridge/releases/latest/download/AudioBridge.exe)**
 
+[What's new in v1.2.0](docs/releases/v1.2.0.md) · [Quick start](#quick-start)
+
+## Two PCs, one headset
+
+![PC A sends audio over the LAN to PC B. Headphones connected to PC B play both PCs.](docs/images/dual-pc.png)
+
+On a Dell monitor with Picture-by-Picture (PBP), you can see both PCs side by side. Picture-in-Picture (PIP) puts one in a smaller window. [Mouse Without Borders](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders) lets you share a keyboard and mouse. To share audio, plug your headphones into **PC B**, set it to **Receiver**, and run **Sender** on **PC A**. Both PCs play through the headphones even as you move the pointer between desktops.
+
+AudioBridge also works with separate monitors and keyboards.
+
+- **Gaming and voice chat.** Send game audio to the PC running Discord. Keep your headset mic on the chat PC. AudioBridge only forwards playback.
+- **Long-running tasks.** Hear a build or video export finish on a second PC while working on your main PC.
+- **Shared speakers.** Play a laptop's audio through the USB DAC or speakers connected to a desktop without swapping cables.
+
 ## Screenshots
 
 | Sender · Light | Receiver · Dark |

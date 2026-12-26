@@ -12,6 +12,22 @@ Windows 11 の PC で再生中の音を、同じ LAN 上の別の PC で聴け�
 
 **[最新版の AudioBridge.exe をダウンロード](https://github.com/sato-mas/audio-bridge/releases/latest/download/AudioBridge.exe)**
 
+[v1.2.0 の変更点](docs/releases/v1.2.0.md#日本語) · [はじめに](#はじめに)
+
+## 2 台の PC の音を 1 つのヘッドホンで聴く
+
+![PC A の音を LAN 経由で PC B に送り、PC B に接続したヘッドホンで両方の音を聴く構成](docs/images/dual-pc.png)
+
+Dell の対応モニターでは、PBP（Picture-by-Picture）で 2 台の画面を左右に並べたり、PIP（Picture-in-Picture）で片方を小窓に表示したりできます。[Mouse Without Borders](https://learn.microsoft.com/ja-jp/windows/powertoys/mouse-without-borders) を併用すれば、マウスとキーボードも共有できます。
+
+音も一緒に聴くには、ヘッドホンを接続した **PC B を Receiver** に、もう一方の **PC A を Sender** にします。マウスをどちらの画面に移動しても、両方の音が聞こえます。
+
+モニターやキーボードが別々の環境でも使えます。
+
+- **ゲームとボイスチャット**　ゲーム音を Discord が動いている PC に送ります。AudioBridge が転送するのは再生音だけなので、マイクは通話側に接続します。
+- **長時間の処理の見守り**　メイン PC で作業しながら、サブ PC のビルドや動画の書き出しの完了音を聞けます。
+- **スピーカーの共有**　ケーブルを差し替えずに、ノート PC の音をデスクトップ PC の USB DAC やスピーカーから再生できます。
+
 ## 設定画面
 
 | 送信側 · ライト | 受信側 · ダーク |
