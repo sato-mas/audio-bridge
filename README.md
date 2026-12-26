@@ -91,6 +91,26 @@ The receiver fills short gaps with silence and drops duplicate or late packets. 
 
 The startup threshold is the larger of the configured buffer and one WASAPI request (capped at 10 ms) plus 5 ms. With 10 ms requests, settings of 5 or 10 ms start at 15 ms and target 16 ms. A 20 ms setting targets 20 ms. In `--stats`, `buffer` is the queue remaining after a read, not end-to-end latency. Positive `correction` means faster consumption. Network jitter also affects this value.
 
+## Privacy policy
+
+In **Sender** mode, AudioBridge captures everything playing through the selected output device, including calls and notifications. It sends that audio to the destination you specify. If you enable **Start with Windows** in Sender mode, streaming resumes automatically at sign-in. A hostname may trigger a system DNS lookup.
+
+**Receiver** listens on the configured UDP port. Audio is neither encrypted nor authenticated. Use a trusted network and restrict inbound traffic to the sender. AudioBridge buffers audio in memory, saves no recordings and sends no analytics or crash reports to the developer.
+
+AudioBridge saves the mode, destination, port, buffer size and device ID in `%LOCALAPPDATA%\AudioBridge\settings.json` until you change or delete them. Settings lists local IPv4 addresses. Selecting a copy icon places that address on the Windows clipboard.
+
+## Uninstall
+
+On each PC, open PowerShell in the folder containing AudioBridge.exe and run
+
+    .\AudioBridge.exe uninstall
+
+Choose **Yes** to close all AudioBridge instances for your user in this Windows session, disable startup and delete your saved settings. Unsaved changes are lost. AudioBridge removes the settings folder only if empty. If shutdown takes longer than 10 seconds, the startup entry and settings are preserved.
+
+Close the completion dialog and delete AudioBridge.exe. Remove any firewall rules you created exclusively for AudioBridge if no longer needed.
+
+If the command is unavailable, clear **Start with Windows**, select **OK**, choose **Exit** in the tray and delete the EXE and %LOCALAPPDATA%\AudioBridge\settings.json.
+
 ## Build and release
 
 Use PowerShell on Windows 11 with the 64-bit .NET Framework 4.x C# compiler. Close all AudioBridge instances before running tests and keep them closed until the tests finish.

@@ -199,6 +199,26 @@ partial class Program {
     Console.WriteLine("Quit requested for all AudioBridge instances in this session.");
     return 0;
  }
+ static void StopForUninstall(string name,int timeout) {
+    var timer=Stopwatch.StartNew();
+    EventWaitHandle signal;
+    while(EventWaitHandle.TryOpenExisting(name,out signal)) {
+       using(signal) signal.Set();
+       if(timer.ElapsedMilliseconds>=timeout)
+          throw new TimeoutException("AudioBridge is still running. Close it and retry. Settings were preserved.");
+       Thread.Sleep(100);
+    }
+ }
+ static int Uninstall() {
+    const string prompt="Stop all AudioBridge instances in this Windows session, disable startup and delete your saved settings?\n\nUnsaved changes will be lost. The EXE and firewall rules will remain.";
+    if(System.Windows.Forms.MessageBox.Show(prompt,"Uninstall AudioBridge",
+       System.Windows.Forms.MessageBoxButtons.YesNo,System.Windows.Forms.MessageBoxIcon.Warning,
+       System.Windows.Forms.MessageBoxDefaultButton.Button2)!=System.Windows.Forms.DialogResult.Yes) return 2;
+    StopForUninstall(QuitName,10000);
+    Config.RemoveUserSettings();
+    System.Windows.Forms.MessageBox.Show("Startup and settings removed. You can now delete AudioBridge.exe.","AudioBridge");
+    return 0;
+ }
  static EventWaitHandle ListenForQuit() {
     return new EventWaitHandle(false,EventResetMode.ManualReset,QuitName);
  }
@@ -214,8 +234,10 @@ partial class Program {
  }
  [STAThread]
  static int Main(string[] args) {
-    bool gui=args.Length==0 || Array.IndexOf(args,"--tray")>=0;
+    bool uninstall=args.Length==1 && (args[0]=="uninstall" || args[0]=="--uninstall");
+    bool gui=uninstall || args.Length==0 || Array.IndexOf(args,"--tray")>=0;
     try {
+       if(uninstall) return Uninstall();
        if(args.Length==0) { RunTray(null); return 0; }
        bool attached=!gui && AttachCli();
        if(args.Length==1 && args[0]=="quit") return RequestQuit();
@@ -233,7 +255,7 @@ partial class Program {
 
        bool send=cmd=="send";
        if(!send && cmd!="receive") {
-          Console.WriteLine("AudioBridge --license | quit | devices | check | probe | test | send --host IP [--port 5000] [--device ID] [--stats | --tray] | receive [--port 5000] [--buffer-ms 20] [--device ID] [--stats | --tray]");
+          Console.WriteLine("AudioBridge --license | uninstall | quit | devices | check | probe | test | send --host IP [--port 5000] [--device ID] [--stats | --tray] | receive [--port 5000] [--buffer-ms 20] [--device ID] [--stats | --tray]");
           return cmd=="help"||cmd=="--help"?0:1;
        }
        bool tray=false;

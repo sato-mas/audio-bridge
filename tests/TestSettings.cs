@@ -36,6 +36,22 @@ partial class Program {
        if(!Config.Load().Sender) throw new Exception("send");
        Console.WriteLine("PASS: settings, mode, save, reload, rollback and live switch");
     } finally { StopAudio(); }
+    string name="AudioBridge.Test."+Guid.NewGuid();
+    using(var signal=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,name)) {
+       try { StopForUninstall(name,100); throw new Exception("Missing timeout"); }
+       catch(TimeoutException) { if(!signal.WaitOne(0)) throw new Exception("No stop signal"); }
+    }
+    StopForUninstall(name,1000);
+    string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"AudioBridge");
+    string other=Path.Combine(folder,"keep.txt");
+    File.WriteAllText(other,"keep");
+    Config.RemoveUserSettings();
+    if(Config.Load()!=null || !File.Exists(other)) throw new Exception("Unsafe cleanup");
+    File.Delete(other);
+    Config.RemoveUserSettings();
+    Config.RemoveUserSettings();
+    if(Directory.Exists(folder)) throw new Exception("Empty folder left");
+    Console.WriteLine("PASS: stop timeout, settings cleanup and unrelated file preservation");
     return 0;
  }
 }

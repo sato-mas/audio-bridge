@@ -50,6 +50,15 @@ public class Config {
     if(value==null) key.DeleteValue("AudioBridge",false);
     else key.SetValue("AudioBridge",value);
  }
+ internal static void RemoveUserSettings() {
+    using(var key=Registry.CurrentUser.OpenSubKey(RunKey,true)) {
+       if(key!=null) SetRun(key,null);
+    }
+    string folder=Path.GetDirectoryName(FileName);
+    if(!Directory.Exists(folder)) return;
+    File.Delete(FileName);
+    if(Directory.GetFileSystemEntries(folder).Length==0) Directory.Delete(folder);
+ }
 }
 
 partial class Program {
