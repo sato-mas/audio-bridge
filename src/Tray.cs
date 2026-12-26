@@ -10,6 +10,15 @@ partial class Program {
  static Config active;
  static volatile string failure;
  static string title;
+ static long lastPacket;
+ static string TrayStatus() {
+    if(active==null) return "Stopped";
+    if(retrying) return "Reconnecting";
+    long last=Interlocked.Read(ref lastPacket);
+    if(last==0) return "Waiting for audio";
+    if(Stopwatch.GetTimestamp()-last>=2*Stopwatch.Frequency) return "No recent packets";
+    return active.Sender?"Sending":"Receiving";
+ }
  static void StopAudio() {
     quit=true;
     if(worker!=null) worker.Join();
@@ -18,17 +27,18 @@ partial class Program {
  }
  static void StartAudio(Config config) {
     quit=false; retrying=false; failure=null;
+    Interlocked.Exchange(ref lastPacket,0);
     id=config.DeviceId; delay=config.BufferMs;
     var socket=new UdpClient(config.Sender?0:config.Port);
     try {
-       if(config.Sender) socket.Connect(config.Host,config.Port);
-       title=config.Sender ? "AudioBridge  Send to "+socket.Client.RemoteEndPoint
+       string host=config.Host;
+       // Leave room for a five-digit port and the longest status in 63 characters.
+       if(config.Sender && host.Length>16) host=host.Substring(0,13)+"...";
+       title=config.Sender ? "AudioBridge  Send to "+host+":"+config.Port
                            : "AudioBridge  Receive on UDP "+config.Port;
        worker=new Thread(delegate() {
-          using(socket) {
-             try { devices=(Devices)new Enumerator(); StreamAudio(config.Sender,socket); }
-             catch(Exception e) { failure=e.Message; }
-          }
+          try { StreamAudio(config,socket); }
+          catch(Exception e) { failure=e.Message; }
        });
        worker.SetApartmentState(ApartmentState.MTA);
        worker.Start();
@@ -48,6 +58,13 @@ partial class Program {
     }
  }
  static void RunTray(Config initial) {
+    bool created;
+    using(var show=new EventWaitHandle(false,EventResetMode.AutoReset,QuitName+".ShowSettings",out created)) {
+       if(!created) { show.Set(); return; }
+       RunTrayWindow(initial,show);
+    }
+ }
+ static void RunTrayWindow(Config initial,EventWaitHandle show) {
     Application.EnableVisualStyles();
     Application.SetCompatibleTextRenderingDefault(false);
     using(var stop=ListenForQuit())
@@ -59,9 +76,18 @@ partial class Program {
        status.Enabled=false;
        Settings dialog=null;
        Action edit=delegate {
-          if(dialog!=null) { dialog.Activate(); return; }
+          if(dialog!=null) {
+             if(dialog.WindowState==FormWindowState.Minimized) dialog.WindowState=FormWindowState.Normal;
+             dialog.BringToFront();
+             dialog.Activate();
+             return;
+          }
           try {
              using(dialog=new Settings(active??initial??new Config(),icon)) {
+#if TRAY_TEST
+                dialog.Opacity=0;
+                dialog.Shown+=delegate { LogTray("Settings shown"); };
+#endif
                 dialog.ShowDialog();
              }
           } catch(Exception e) { MessageBox.Show(e.Message,"AudioBridge"); }
@@ -85,11 +111,14 @@ partial class Program {
              initial=active; StopAudio();
              tray.ShowBalloonTip(5000,"AudioBridge",error,ToolTipIcon.Error);
           }
-          status.Text=active==null?"Stopped":retrying?"Reconnecting":"Running";
-          tray.Text=active==null?"AudioBridge  Stopped":title+(retrying?" (Reconnecting)":"");
+          string state=TrayStatus();
+          status.Text=state;
+          tray.Text=active==null?"AudioBridge  Stopped":title+" ("+state+")";
 #if TRAY_TEST
-          if(Environment.TickCount-startTick>2500) exit.PerformClick();
+          if(state!=previousState) { LogTray(tray.Text); previousState=state; }
+          if(Environment.TickCount-startTick>10000) { exit.PerformClick(); return; }
 #endif
+          if(show.WaitOne(0)) edit();
        };
        try {
           try {
@@ -106,6 +135,10 @@ partial class Program {
     }
  }
 #if TRAY_TEST
+ static string previousState;
+ static void LogTray(string line) {
+    System.IO.File.AppendAllText(System.IO.Path.ChangeExtension(Application.ExecutablePath,"log"),line+Environment.NewLine);
+ }
  static int startTick=Environment.TickCount;
 #endif
 }

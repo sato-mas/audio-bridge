@@ -39,6 +39,12 @@ Enter the receiver’s **Local IP** (right) in the sender’s **Destination** fi
 
 Right-click the blue waveform in the system tray and select **Settings...**. **Apply** saves changes and restarts the stream. **OK** also closes the dialog. **Cancel** discards unapplied changes.
 
+Only one tray instance runs per user in each Windows session. Launching the EXE again or running another command with `--tray` opens the existing **Settings** window. New command-line settings are ignored. Commands without `--tray` can still run independently.
+
+Hover over the tray icon or right-click it to check the stream. **Waiting for audio** appears until the first audio packet is sent or received. **Sending** means the sender has successfully passed a packet to the local UDP socket. It does not confirm delivery to the receiver. **Receiving** means a valid audio packet has arrived. Both modes show **No recent packets** after two seconds without another packet. This can also happen when the sender has no audio to capture.
+
+Both tray and CLI modes reopen UDP and the audio device after Windows resumes or a local IP address changes. Buffered audio is discarded. During streaming, AudioBridge retries socket and WASAPI errors every 1.5 seconds. If packets simply stop arriving, the receiver keeps listening and resumes automatically. If the receiver's IP changes, update any fixed destination IP on the sender.
+
 | Control | What it does |
 | --- | --- |
 | Mode | Choose Sender to capture playback or Receiver to play incoming audio. |

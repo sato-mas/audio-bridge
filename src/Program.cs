@@ -1,5 +1,7 @@
 using System;
 using System.Net;
+using System.Net.NetworkInformation;
+using Microsoft.Win32;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -55,12 +57,17 @@ partial class Program {
     if(count==0) Console.WriteLine("No active playback devices.");
  }
  public const int Packet=960, Header=12;
- static void Run(bool send, UdpClient udp, bool probe) {
+ static void SendAudio(StreamBuffer stream,UdpClient udp,byte[] data,int length) {
+    int before=stream.Packets;
+    stream.Send(udp,data,length);
+    if(stream.Packets!=before) Interlocked.Exchange(ref lastPacket,Stopwatch.GetTimestamp());
+ }
+ static void Run(bool send, UdpClient udp, bool probe, int generation=0) {
     bool fineTimer=timeBeginPeriod(1)==0;
-    try { RunAudio(send,udp,probe); }
+    try { RunAudio(send,udp,probe,generation); }
     finally { if(fineTimer) timeEndPeriod(1); }
  }
- static void RunAudio(bool send,UdpClient udp,bool probe) {
+ static void RunAudio(bool send,UdpClient udp,bool probe,int generation) {
     Device dev=Select();
     string current=Id(dev);
     Client c=null; object service=null, sessionControl=null;
@@ -94,7 +101,13 @@ partial class Program {
        Stopwatch timer=Stopwatch.StartNew();
        Stopwatch total=Stopwatch.StartNew();
        int peak=0, sample=0;
+       int previousTick=Environment.TickCount;
        while(!quit) {
+          // Also catch long suspensions when a power notification was missed.
+          int now=Environment.TickCount;
+          if(!probe && !diagnostic && (generation!=restartGeneration ||
+             unchecked((uint)(now-previousTick))>=2000)) break;
+          previousTick=now;
           int n; IntPtr ptr;
           if(send) {
              Capture input=(Capture)service;
@@ -107,12 +120,14 @@ partial class Program {
                    else Marshal.Copy(ptr,data,0,n*4);
                 } finally { input.ReleaseBuffer(n); }
                 if(showStats) peak=Peak(data,n*4,peak);
-                if(!probe) stream.Send(udp,data,n*4);
+                if(!probe) SendAudio(stream,udp,data,n*4);
                 if(timer.ElapsedMilliseconds<1000) continue;
              }
           } else {
              Render output=(Render)service;
+             int before=stream.Packets;
              for(int i=0;!probe && i<64 && udp.Available>0;i++) stream.Push(udp.Receive(ref peer));
+             if(stream.Packets!=before) Interlocked.Exchange(ref lastPacket,Stopwatch.GetTimestamp());
              c.Padding(out n);
              n=Math.Min(capacity,720)-n;
              if(n>0) {
@@ -157,14 +172,43 @@ partial class Program {
     }
  }
  static volatile bool retrying;
- static void StreamAudio(bool send,UdpClient udp) {
-    while(!quit) {
-       try { Run(send,udp,false); }
-       catch(COMException e) {
+ static int restartGeneration;
+ static void NetworkChanged(object sender,EventArgs e) {
+    Interlocked.Increment(ref restartGeneration);
+ }
+ static void PowerChanged(object sender,PowerModeChangedEventArgs e) {
+    if(e.Mode==PowerModes.Resume) Interlocked.Increment(ref restartGeneration);
+ }
+ // The audio worker owns the socket. Notifications only request a new stream.
+ static void StreamAudio(Config config,UdpClient first) {
+    NetworkChange.NetworkAddressChanged+=NetworkChanged;
+    SystemEvents.PowerModeChanged+=PowerChanged;
+    try {
+       while(!quit) {
+          int generation=Volatile.Read(ref restartGeneration);
+          Interlocked.Exchange(ref lastPacket,0);
+          try {
+             using(var udp=first??new UdpClient(config.Sender?0:config.Port)) {
+                first=null;
+                if(config.Sender) udp.Connect(config.Host,config.Port);
+                devices=(Devices)new Enumerator();
+                try { Run(config.Sender,udp,false,generation); }
+                finally { Marshal.ReleaseComObject(devices); devices=null; }
+             }
+             retrying=true;
+             continue;
+          } catch(COMException e) {
+             Console.Error.WriteLine("WASAPI 0x{0:X}: {1}. Retrying...",e.ErrorCode,e.Message);
+          } catch(SocketException e) {
+             Console.Error.WriteLine("UDP {0}: {1}. Retrying...",e.SocketErrorCode,e.Message);
+          }
           retrying=true;
-          Console.Error.WriteLine("WASAPI 0x{0:X}: {1}. Retrying...",e.ErrorCode,e.Message);
-          for(int i=0;i<15 && !quit;i++) Thread.Sleep(100);
+          for(int i=0;i<15 && !quit && generation==Volatile.Read(ref restartGeneration);i++) Thread.Sleep(100);
        }
+    } finally {
+       SystemEvents.PowerModeChanged-=PowerChanged;
+       NetworkChange.NetworkAddressChanged-=NetworkChanged;
+       if(first!=null) first.Dispose();
     }
  }
  [DllImport("kernel32.dll")] static extern bool AttachConsole(uint processId);
@@ -247,8 +291,8 @@ partial class Program {
           return 0;
        }
        if(args[0]=="test"){ StreamBuffer.Test(); return 0; }
-       if(!gui) devices=(Devices)new Enumerator();
        string cmd=args[0];
+       if(cmd=="devices" || cmd=="check" || cmd=="probe") devices=(Devices)new Enumerator();
        if(cmd=="devices"){ List(); return 0; }
        if(cmd=="check"){ CheckAudio(); return 0; }
        if(cmd=="probe"){ Run(true,null,true); Run(false,null,true); return 0; }
@@ -275,13 +319,14 @@ partial class Program {
        if(port<1||port>65535||delay<5||delay>500||(send && string.IsNullOrWhiteSpace(host))) throw new ArgumentException("Check host, port (1-65535), buffer (5-500 ms)");
        if(tray && showStats) throw new ArgumentException("--stats requires console mode. Remove --tray or --stats.");
 
+       var config=new Config {Sender=send,Host=host,Port=port,DeviceId=id,BufferMs=delay};
+       config.Validate();
        if(tray) {
-          RunTray(new Config {Sender=send,Host=host,Port=port,DeviceId=id,BufferMs=delay});
+          RunTray(config);
           return 0;
        }
        using(var stop=ListenForQuit())
        using(UdpClient udp=new UdpClient(send?0:port)) {
-          if(send) udp.Connect(host,port);
           if(attached) Console.CancelKeyPress+=(s,e)=>{ e.Cancel=true; quit=true; };
           // A GUI executable may already have returned the interactive prompt.
           // Read terminal keys only with a waiting output pipeline.
@@ -290,7 +335,7 @@ partial class Program {
           Console.WriteLine("UDP {0}. {1}",port,keys?"Press Q to quit.":"Run AudioBridge.exe quit to stop.");
           if(keys) new Thread(ReadQuitKey) { IsBackground=true }.Start();
           var watch=ThreadPool.RegisterWaitForSingleObject(stop,delegate { quit=true; },null,Timeout.Infinite,true);
-          try { StreamAudio(send,udp); }
+          try { StreamAudio(config,udp); }
           finally { watch.Unregister(null); }
        }
        return 0;

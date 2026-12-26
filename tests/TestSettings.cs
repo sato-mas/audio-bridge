@@ -3,10 +3,64 @@ using System.Windows.Forms;
 using System.Drawing;
 using System.IO;
 using System.Net.Sockets;
+using System.Threading;
+using Microsoft.Win32;
 partial class Program {
+ static void TestSenderStatus() {
+    active=new Config {Sender=true};
+    using(var rx=new UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,0)))
+    using(var tx=new UdpClient()) {
+       tx.Connect((System.Net.IPEndPoint)rx.Client.LocalEndPoint);
+       var stream=new StreamBuffer(20);
+       var data=new byte[Packet];
+       SendAudio(stream,tx,data,Packet-4);
+       if(TrayStatus()!="Waiting for audio") throw new Exception("partial packet");
+       SendAudio(stream,tx,data,4);
+       if(TrayStatus()!="Sending" || !rx.Client.Poll(1000000,SelectMode.SelectRead)) throw new Exception("send");
+       WaitForAudio(()=>TrayStatus()=="No recent packets","sender timeout");
+       SendAudio(stream,tx,data,Packet);
+       if(TrayStatus()!="Sending") throw new Exception("sender recovery");
+    }
+    active=null;
+    Console.WriteLine("PASS: sender waiting, UDP send, timeout and recovery");
+ }
+ static void WaitForAudio(Func<bool> condition,string step) {
+    if(!SpinWait.SpinUntil(condition,5000)) throw new Exception(step+": "+failure);
+ }
+ static void TestRecovery(Config config) {
+    using(var tx=new UdpClient()) {
+       tx.Connect("127.0.0.1",config.Port);
+       byte[] packet=new byte[Packet+Header];
+       packet[0]=65; packet[1]=66; packet[2]=49;
+       for(int i=0;i<3;i++) {
+          WaitForAudio(delegate {
+             tx.Send(packet,packet.Length);
+             Thread.Sleep(25);
+             return TrayStatus()=="Receiving";
+          },"receive after restart");
+          if(i==2) break;
+          if(i==0) PowerChanged(null,new PowerModeChangedEventArgs(PowerModes.Resume));
+          else NetworkChanged(null,EventArgs.Empty);
+          WaitForAudio(()=>TrayStatus()=="Waiting for audio","clear stale state");
+       }
+    }
+    StopAudio();
+    quit=false; retrying=false;
+    using(var occupied=new UdpClient(config.Port)) {
+       worker=new Thread(delegate() {
+          try { StreamAudio(config,null); }
+          catch(Exception e) { failure=e.Message; }
+       });
+       worker.Start();
+       WaitForAudio(()=>retrying,"retry socket error");
+    }
+    WaitForAudio(()=>!retrying && worker.IsAlive,"rebind UDP");
+    Console.WriteLine("PASS: simulated resume, address change, UDP retry and rebind");
+ }
  [STAThread]
  static int TestSettings() {
     Application.EnableVisualStyles();
+    TestSenderStatus();
     Config c=new Config {Port=49189};
     using(var icon=new Icon(@"assets\AudioBridge.ico",32,32))
     using(var form=new Settings(c,icon)) {
@@ -28,6 +82,8 @@ partial class Program {
     try {
        ApplyConfig(c,false);
        if(Config.Load().Port!=49189) throw new Exception("load");
+       TestRecovery(c);
+       ApplyConfig(c,false);
        using(var occupied=new UdpClient(49190)) {
           try { ApplyConfig(new Config {Port=49190},false); throw new Exception("busy"); }
           catch(SocketException) { if(active!=c) throw new Exception("rollback"); }
