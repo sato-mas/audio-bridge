@@ -15,7 +15,7 @@ try {
         Set-Content artifacts\Version.cs -Encoding ascii
     $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     $sources = (Get-ChildItem src -Filter *.cs -File).FullName
-    & $compiler /nologo /target:winexe /optimize+ /platform:anycpu /win32icon:assets\AudioBridge.ico /out:dist\AudioBridge.exe /reference:System.Web.Extensions.dll artifacts\Version.cs @sources
+    & $compiler /nologo /target:winexe /resource:LICENSE,AudioBridge.LICENSE /optimize+ /platform:anycpu /win32icon:assets\AudioBridge.ico /out:dist\AudioBridge.exe /reference:System.Web.Extensions.dll artifacts\Version.cs @sources
     if ($LASTEXITCODE) { throw 'Compilation failed' }
     $actual = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path dist\AudioBridge.exe).Path).Version
     if ($actual.ToString() -ne "$version.0") { throw "Unexpected assembly version: $actual" }

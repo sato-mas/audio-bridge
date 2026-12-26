@@ -219,6 +219,11 @@ partial class Program {
        if(args.Length==0) { RunTray(null); return 0; }
        bool attached=!gui && AttachCli();
        if(args.Length==1 && args[0]=="quit") return RequestQuit();
+       if(args[0]=="--license") {
+          using(var reader=new System.IO.StreamReader(typeof(Program).Assembly.GetManifestResourceStream("AudioBridge.LICENSE")))
+             Console.Write(reader.ReadToEnd());
+          return 0;
+       }
        if(args[0]=="test"){ StreamBuffer.Test(); return 0; }
        if(!gui) devices=(Devices)new Enumerator();
        string cmd=args[0];
@@ -228,7 +233,7 @@ partial class Program {
 
        bool send=cmd=="send";
        if(!send && cmd!="receive") {
-          Console.WriteLine("AudioBridge quit | devices | check | probe | test | send --host IP [--port 5000] [--device ID] [--stats | --tray] | receive [--port 5000] [--buffer-ms 20] [--device ID] [--stats | --tray]");
+          Console.WriteLine("AudioBridge --license | quit | devices | check | probe | test | send --host IP [--port 5000] [--device ID] [--stats | --tray] | receive [--port 5000] [--buffer-ms 20] [--device ID] [--stats | --tray]");
           return cmd=="help"||cmd=="--help"?0:1;
        }
        bool tray=false;
