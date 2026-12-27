@@ -1,0 +1,198 @@
+#Requires -Version 5.1
+
+
+<#
+.SYNOPSIS
+  Audit and manage Windows Firewall inbound allow rules for AudioBridge.
+.DESCRIPTION
+  Run as administrator on each PC except when viewing help.
+  With no arguments, report network and firewall settings without changes.
+  Role changes affect matching local rules across all AudioBridge.exe paths.
+  Check the audit first. The role and port must match any saved settings.
+.PARAMETER Help
+  Show this help without reading or changing firewall settings.
+.PARAMETER Role
+  Sender disables matching inbound allows. Receiver also creates a Private
+  UDP allow rule limited to the receiver executable, port and sender address.
+.PARAMETER SenderIP
+  Private LAN IPv4 address of the other PC. Required when applying Receiver.
+.PARAMETER Port
+  UDP port (1-65535). Defaults to the saved port or 5000.
+.PARAMETER ExePath
+  Receiver executable path. Defaults to the running AudioBridge.exe or
+  AudioBridge.exe next to this script.
+.PARAMETER Apply
+  Apply a role change or permanently delete rules selected by -Remove.
+  Role changes save a restore JSON file under LOCALAPPDATA and print its path.
+.PARAMETER Restore
+  Immediately undo a role change using its JSON file on the same PC.
+  Does not require -Apply and cannot recover permanently deleted rules.
+.PARAMETER Remove
+  Preview local inbound allows for all AudioBridge.exe paths and legacy
+  AudioBridge UDP port rules, including disabled rules. Add -Apply to delete
+  them permanently. The executable and settings are not required.
+.EXAMPLE
+  .\AudioBridge-Firewall.ps1
+  Audit only.
+.EXAMPLE
+  .\AudioBridge-Firewall.ps1 -Role Sender -Apply
+  Disable matching inbound allows on the sender.
+.EXAMPLE
+  .\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10 -Port 5000 -Apply
+  Allow the sender on a Private network.
+.EXAMPLE
+  .\AudioBridge-Firewall.ps1 -Restore 'path-to-backup.json'
+  Undo a previous role change using the printed restore path.
+.EXAMPLE
+  .\AudioBridge-Firewall.ps1 -Remove
+  Preview uninstall cleanup.
+.EXAMPLE
+  .\AudioBridge-Firewall.ps1 -Remove -Apply
+  Permanently delete the matching rules without another prompt.
+#>
+[CmdletBinding(DefaultParameterSetName='Review')]
+param(
+    [Parameter(Mandatory,ParameterSetName='Help')][switch]$Help,
+    [Parameter(ParameterSetName='Review')][ValidateSet('Sender','Receiver')][string]$Role,
+    [Parameter(ParameterSetName='Review')][string]$SenderIP,
+    [Parameter(ParameterSetName='Review')][ValidateRange(1,65535)][int]$Port=5000,
+    [Parameter(ParameterSetName='Review')][string]$ExePath,
+    [Parameter(ParameterSetName='Review')][Parameter(ParameterSetName='Remove')][switch]$Apply,
+    [Parameter(Mandatory,ParameterSetName='Remove')][switch]$Remove,
+    [Parameter(Mandatory,ParameterSetName='Restore')][string]$Restore
+)
+$ErrorActionPreference='Stop'
+if ($PSCmdlet.ParameterSetName -eq 'Help') {
+    Get-Help -Name $PSCommandPath -Detailed
+    return
+}
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run PowerShell as administrator to audit or manage firewall rules. Use -Help for usage.'
+}
+$prefix='AudioBridge.PrivateReceiver.'
+function Get-BridgeAllows {
+    param([string]$Store)
+    # Include custom display names for application rules and the old port-only rule.
+    $rules = Get-NetFirewallRule -PolicyStore $Store -Direction Inbound -Action Allow
+    $paths = @{}
+    Get-NetFirewallApplicationFilter -PolicyStore $Store | Where-Object Program -Like '*\AudioBridge.exe' |
+        Get-NetFirewallRule | ForEach-Object { $paths[$_.InstanceID]=$true }
+    foreach ($r in $rules) {
+        if (!$paths[$r.InstanceID] -and $r.DisplayName -notlike '*AudioBridge*') { continue }
+        $pf=$r | Get-NetFirewallPortFilter
+        $app=($r | Get-NetFirewallApplicationFilter).Program
+        $legacy=($app -eq 'Any' -and $pf.Protocol -eq 'UDP' -and
+            $r.DisplayName -eq "AudioBridge UDP $($pf.LocalPort)" -and "$($pf.LocalPort)" -match '^\d+$')
+        [pscustomobject]@{
+            Name=$r.Name; Label=$r.DisplayName; Enabled="$($r.Enabled)"; Profile="$($r.Profile)"
+            Program=$app; Protocol=$pf.Protocol; Port=$pf.LocalPort -join ','
+            From=($r | Get-NetFirewallAddressFilter).RemoteAddress -join ','
+            Managed=($app -like '*\AudioBridge.exe' -or $legacy)
+        }
+    }
+}
+function Undo-BridgeChange($Backup) {
+    if ($Backup.Computer -ne $env:COMPUTERNAME) { throw 'This backup belongs to another computer.' }
+    $local=@(Get-BridgeAllows PersistentStore | Where-Object Managed)
+    foreach ($item in $local) {
+        if ($item.Name -in $Backup.Disabled) {
+            Get-NetFirewallRule -Name $item.Name -PolicyStore PersistentStore | Where-Object Name -EQ $item.Name | Enable-NetFirewallRule
+        }
+        if ($item.Name -eq $Backup.Created -and $item.Name -like "$prefix*") {
+            Get-NetFirewallRule -Name $item.Name -PolicyStore PersistentStore | Where-Object Name -EQ $item.Name | Remove-NetFirewallRule
+        }
+    }
+}
+if ($PSCmdlet.ParameterSetName -eq 'Remove') {
+    if (!$Remove) { throw 'Specify -Remove to select uninstall cleanup.' }
+    $targets=@(Get-BridgeAllows PersistentStore | Where-Object Managed)
+    if (!$targets.Count) { Write-Output 'No local AudioBridge inbound allow rules found.'; return }
+    $targets | Format-List Name,Label,Enabled,Profile,Program,Protocol,Port,From
+    if (!$Apply) {
+        Write-Output "Preview only. Run with -Remove -Apply to permanently delete $($targets.Count) rule(s)."
+        return
+    }
+    foreach ($item in $targets) {
+        Get-NetFirewallRule -PolicyStore PersistentStore -Name $item.Name |
+            Where-Object { $_.Name -eq $item.Name -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' } |
+            Remove-NetFirewallRule -Confirm:$false
+    }
+    $remaining=@(Get-BridgeAllows PersistentStore | Where-Object Managed)
+    if ($remaining.Count) {
+        $remaining | Format-List
+        throw 'Some local AudioBridge inbound allow rules remain. Review and retry cleanup.'
+    }
+    Write-Output "Removed $($targets.Count) local AudioBridge inbound allow rule(s)."
+    return
+}
+if ($Restore) {
+    Undo-BridgeChange (Get-Content -LiteralPath $Restore -Raw | ConvertFrom-Json)
+    Get-BridgeAllows ActiveStore | Format-List
+    return
+}
+$profiles=@(Get-NetConnectionProfile)
+$profiles | Format-Table InterfaceAlias,NetworkCategory,IPv4Connectivity
+Get-NetIPAddress -AddressFamily IPv4 | Where-Object InterfaceIndex -In $profiles.InterfaceIndex |
+    Format-Table InterfaceAlias,IPAddress,PrefixLength
+Get-NetFirewallProfile -PolicyStore ActiveStore | Format-Table Name,Enabled,DefaultInboundAction,DefaultOutboundAction
+$settings=Join-Path $env:LOCALAPPDATA 'AudioBridge\settings.json'
+if (Test-Path -LiteralPath $settings) {
+    $cfg=Get-Content -LiteralPath $settings -Raw -Encoding UTF8 | ConvertFrom-Json
+    $cfg | Format-List Sender,Host,Port
+    if (!$PSBoundParameters.ContainsKey('Port')) { $Port=[int]$cfg.Port }
+}
+$running=@(Get-Process -Name AudioBridge -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path -Unique)
+$running
+$current=@(Get-BridgeAllows ActiveStore)
+$current | Format-List
+if (!$Apply) { Write-Output 'Audit only. No changes made.'; return }
+if (!$Role) { throw 'Specify -Role Sender or -Role Receiver.' }
+if ($cfg -and ($cfg.Sender -ne ($Role -eq 'Sender') -or $cfg.Port -ne $Port)) {
+    throw 'Role or port differs from saved settings. Check AudioBridge Settings first.'
+}
+if ($Role -eq 'Receiver') {
+    if ($Port -lt 1 -or $Port -gt 65535) { throw 'Invalid UDP port.' }
+    if ($profiles.NetworkCategory -notcontains 'Private') { throw 'No active Private network.' }
+    if ($SenderIP -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -or
+        ([ipaddress]$SenderIP).IPAddressToString -ne $SenderIP -or
+        $SenderIP -in (Get-NetIPAddress -AddressFamily IPv4).IPAddress) {
+        throw 'Use the other PC sender LAN IPv4 address.'
+    }
+    if (!$ExePath) {
+        if ($running.Count -eq 1) { $ExePath=$running[0] }
+        else { $ExePath=Join-Path $PSScriptRoot 'AudioBridge.exe' }
+    }
+    $exe=Get-Item -LiteralPath $ExePath
+    if ($exe.Name -ne 'AudioBridge.exe' -or $exe.PSIsContainer -or $running.Count -gt 1 -or
+        ($running.Count -eq 1 -and $running[0] -ne $exe.FullName)) { throw 'Check the receiver EXE path.' }
+}
+$old=@(Get-BridgeAllows PersistentStore | Where-Object { $_.Managed -and $_.Enabled -eq 'True' })
+$change=[pscustomobject]@{Computer=$env:COMPUTERNAME;Disabled=@($old | ForEach-Object Name);Created=$null}
+if ($Role -eq 'Receiver') { $change.Created=$prefix+[guid]::NewGuid().ToString() }
+$backupPath=Join-Path $env:LOCALAPPDATA ("AudioBridge-Firewall-"+[guid]::NewGuid()+'.json')
+$change | ConvertTo-Json | Set-Content -LiteralPath $backupPath -Encoding UTF8
+Write-Output "Restore file: $backupPath"
+try {
+    if ($change.Created) {
+        New-NetFirewallRule -Name $change.Created -DisplayName "AudioBridge Private UDP $Port" -Profile Private -Direction Inbound -Action Allow -Program $exe.FullName -Protocol UDP -LocalPort $Port -RemoteAddress $SenderIP -EdgeTraversalPolicy Block | Out-Null
+    }
+    foreach ($item in $old) {
+        Get-NetFirewallRule -Name $item.Name -PolicyStore PersistentStore | Where-Object Name -EQ $item.Name | Disable-NetFirewallRule
+    }
+    $after=@(Get-BridgeAllows ActiveStore | Where-Object Enabled -EQ 'True')
+    $after | Format-List
+    if ($change.Created) {
+        $added=@($after | Where-Object Name -EQ $change.Created)
+        if ($added.Count -ne 1 -or $added[0].Profile -ne 'Private' -or $added[0].Protocol -ne 'UDP' -or
+            $added[0].Port -ne "$Port" -or $added[0].From -ne $SenderIP -or $added[0].Program -ne $exe.FullName) {
+            throw 'Receiver rule verification failed.'
+        }
+    }
+    if ($after | Where-Object { $_.Name -in $change.Disabled }) { throw 'Old rules still active.' }
+    if ($after | Where-Object { $_.Name -ne $change.Created }) { Write-Warning 'Review additional rules listed above.' }
+    Write-Output 'Verified AudioBridge inbound rule changes.'
+} catch {
+    Undo-BridgeChange $change
+    throw
+}

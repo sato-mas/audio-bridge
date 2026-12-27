@@ -12,7 +12,7 @@ Listen to audio from one Windows 11 PC on another over your LAN. Playback contin
 
 **[Download the latest AudioBridge.exe](https://github.com/sato-mas/audio-bridge/releases/latest/download/AudioBridge.exe)**
 
-[What's new in v1.2.0](docs/releases/v1.2.0.md) · [Quick start](#quick-start)
+[What's new in v1.3.0](docs/releases/v1.3.0.md) · [Quick start](#quick-start)
 
 ## Two PCs, one headset
 
@@ -30,7 +30,7 @@ AudioBridge also works with separate monitors and keyboards.
 
 | Sender · Light | Receiver · Dark |
 |:---:|:---:|
-| ![Sender targeting 192.168.1.20](docs/images/sender-light.png) | ![Receiver listening on UDP port 5000](docs/images/receiver-dark.png) |
+| ![Sender with destination 192.168.1.20 and a masked security key](docs/images/sender-light.png) | ![Receiver configured for UDP port 5000 with a masked security key](docs/images/receiver-dark.png) |
 
 Enter the receiver’s **Local IP** (right) in the sender’s **Destination** field (left). Both modes follow your Windows color settings.
 
@@ -43,11 +43,30 @@ Enter the receiver’s **Local IP** (right) in the sender’s **Destination** fi
 
 ## Quick start
 
-1. Download **AudioBridge.exe** from [Releases](https://github.com/sato-mas/audio-bridge/releases) and copy it to both PCs. The source archives do not include the executable.
-2. On the listening PC, open AudioBridge and select **Receiver**. Leave **Port** at `5000` and **Buffer** at `20` ms. Copy the **Local IP** for your LAN adapter, then select **OK**.
-3. On the other PC, select **Sender**. Paste that address into **Destination**, use the same port, and select **OK**. Play audio through the selected device.
+**Update both PCs together.** This build requires AES-256-GCM and cannot communicate with v1.2.0 or earlier. Existing settings are retained. On a normal launch with no usable key, Settings opens before streaming starts.
 
-> **Use a trusted LAN.** Audio travels over UDP without encryption or authentication. Allow inbound UDP on the receiver only from the sender’s address. Notifications and calls on the selected output are included. Avoid sending and receiving on the same device on one PC to prevent feedback.
+1. Download **AudioBridge.exe** from [Releases](https://github.com/sato-mas/audio-bridge/releases) and copy it to both PCs. The source archives do not include the executable.
+2. On the listening PC, open AudioBridge and select **Receiver**. Leave **Port** at `5000` and **Buffer** at `20` ms. Note the **Local IP** for your LAN adapter. Click **Generate** beside **Security Key**, copy the key, and select **OK**.
+3. On the other PC, select **Sender**. Enter the receiver's address in **Destination**, use the same port, paste the shared key into **Security Key**, and select **OK**. Play audio through the selected device.
+
+> **Use a trusted LAN.** Both PCs need the same secret. Share it privately and check clipboard history and sync settings. Allow UDP replies for the handshake. Allow inbound UDP on the receiver only from the sender’s address. Notifications and calls on the selected output are included. Avoid sending and receiving on the same device on one PC to prevent feedback.
+
+See the optional [Windows Firewall guide](docs/firewall.md#english) to review or restrict inbound rules on each PC.
+
+## Security Key
+
+Generate a key on just one PC. The eye reveals the value, Copy copies it, and Generate replaces the field after confirmation if it already contains a key. Apply or OK saves the field. Cancel discards unapplied edits. Only a Base64 encoding of 32 bytes (44 characters) is accepted. Anyone who knows the key can participate. To rotate it, generate a new key and replace it on both PCs.
+
+GUI and CLI use the same Windows user profile. Run the first two commands on one PC and the third on the other. Paste the key at the masked prompt. Never put the key in command-line arguments. Type `YES` when prompted to replace an existing key. Restart running streams after CLI changes.
+
+```powershell
+.\AudioBridge.exe key generate | Out-Host
+.\AudioBridge.exe key copy | Out-Host
+.\AudioBridge.exe key set | Out-Host
+.\AudioBridge.exe key status | Out-Host
+```
+
+`send` and `receive` (including `--tray`) require a saved key. **Waiting for receiver** means the sender is waiting for an authenticated reply. **Authentication failed** on the receiver can indicate a different key. Check the key, UDP port and firewall on both PCs. `check` uses a temporary key on localhost.
 
 ## Settings
 
@@ -106,7 +125,7 @@ Run `.\AudioBridge.exe check | Out-Host` to play a short tone and send captured 
 
 ## Audio and transport
 
-Each 5 ms datagram contains a 12-byte header and 960 bytes of signed little-endian stereo PCM. The header starts with `AB1` and a zero byte, followed by a 32-bit session ID and sequence number, both little-endian. Continuous playback sends about 200 packets/s or 1.536 Mbps before headers.
+Each 5 ms audio datagram carries a 12-byte authenticated AB2 header, 960 encrypted PCM bytes and a 16-byte GCM tag (988 bytes total). A 68-byte HMAC-SHA256 handshake exchanges fresh random values for session key derivation. The header includes a session identifier and increasing sequence number and serves as the GCM nonce. The receiver rejects duplicate or older sequence numbers within a session. The sender periodically checks for replies, including during silence.
 
 The receiver fills short gaps with silence and drops duplicate or late packets. It adjusts consumption by up to ±500 ppm using 16-tap windowed sinc interpolation, adding about 0.17 ms of filter delay. Large interruptions can still cause skips or rebuffering.
 
@@ -116,9 +135,9 @@ The startup threshold is the larger of the configured buffer and one WASAPI requ
 
 In **Sender** mode, AudioBridge captures everything playing through the selected output device, including calls and notifications. It sends that audio to the destination you specify. If you enable **Start with Windows** in Sender mode, streaming resumes automatically at sign-in. A hostname may trigger a system DNS lookup.
 
-**Receiver** listens on the configured UDP port. Audio is neither encrypted nor authenticated. Use a trusted network and restrict inbound traffic to the sender. AudioBridge buffers audio in memory, saves no recordings and sends no analytics or crash reports to the developer.
+**Receiver** listens on the configured UDP port. Audio is encrypted and authenticated. Addresses, timing and traffic volume remain visible. Use a trusted network and restrict inbound traffic to the sender. AudioBridge buffers audio in memory, saves no recordings and sends no analytics or crash reports to the developer.
 
-AudioBridge saves the mode, destination, port, buffer size and device ID in `%LOCALAPPDATA%\AudioBridge\settings.json` until you change or delete them. Settings lists local IPv4 addresses. Selecting a copy icon places that address on the Windows clipboard.
+AudioBridge saves the mode, destination, port, buffer size, device ID and a Windows DPAPI-protected copy of the key (current user) in `%LOCALAPPDATA%\AudioBridge\settings.json` until you change or delete them. Settings lists local IPv4 addresses. Selecting a copy icon places that address on the Windows clipboard.
 
 ## Uninstall
 
@@ -128,7 +147,7 @@ On each PC, open PowerShell in the folder containing AudioBridge.exe and run
 
 Choose **Yes** to close all AudioBridge instances for your user in this Windows session, disable startup and delete your saved settings. Unsaved changes are lost. AudioBridge removes the settings folder only if empty. If shutdown takes longer than 10 seconds, the startup entry and settings are preserved.
 
-Close the completion dialog and delete AudioBridge.exe. Remove any firewall rules you created exclusively for AudioBridge if no longer needed.
+Close the completion dialog and delete AudioBridge.exe. If you no longer need the AudioBridge rules, [review and remove them](docs/firewall.md#4-remove-rules-after-uninstall).
 
 If the command is unavailable, clear **Start with Windows**, select **OK**, choose **Exit** in the tray and delete the EXE and %LOCALAPPDATA%\AudioBridge\settings.json.
 

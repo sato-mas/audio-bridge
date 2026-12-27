@@ -89,10 +89,10 @@ partial class Program {
              };
           }
        }
-       destination.BorderStyle=BorderStyle.None;
+       securityKey.BorderStyle=destination.BorderStyle=BorderStyle.None;
        port.BorderStyle=buffer.BorderStyle=BorderStyle.None;
        device.FlatStyle=FlatStyle.Flat;
-       foreach(Control input in new Control[]{destination,port,buffer,device}) {
+       foreach(Control input in new Control[]{securityKey,destination,port,buffer,device}) {
           input.Enter+=delegate { Invalidate(); };
           input.Leave+=delegate { Invalidate(); };
           input.EnabledChanged+=delegate { Invalidate(); };
@@ -172,11 +172,12 @@ partial class Program {
        Round(g,new Rectangle(left,sender.Top-12,width,ipPanel.Bottom-sender.Top+22),8,card,edge);
        Round(g,new Rectangle(left,destination.Top-19,width,port.Bottom-destination.Top+37),8,card,edge);
        Round(g,new Rectangle(left,device.Top-15,width,buffer.Bottom-device.Top+33),8,card,edge);
+       Round(g,new Rectangle(left,securityKey.Top-19,width,securityKey.Height+38),8,card,edge);
        using(var p=new Pen(edge)) {
           foreach(int y in new[]{ipPanel.Top-6,port.Top-14,buffer.Top-14})
              g.DrawLine(p,left+12,y,ClientSize.Width-left-12,y);
        }
-       foreach(Control c in new Control[]{destination,port,device,buffer}) {
+       foreach(Control c in new Control[]{securityKey,destination,port,device,buffer}) {
           int pad=c==device?6:8;
           int top=c.Top-(c==device?3:7);
           var r=new Rectangle(c.Left-pad,top,c.Width+2*pad,33);

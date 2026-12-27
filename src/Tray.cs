@@ -10,11 +10,15 @@ partial class Program {
  static Config active;
  static volatile string failure;
  static string title;
- static long lastPacket;
+ static long lastPacket,lastFailure;
+ static volatile bool waitingForPeer;
  static string TrayStatus() {
     if(active==null) return "Stopped";
     if(retrying) return "Reconnecting";
     long last=Interlocked.Read(ref lastPacket);
+    long failed=Interlocked.Read(ref lastFailure);
+    if(failed>last && Stopwatch.GetTimestamp()-failed<2*Stopwatch.Frequency) return "Authentication failed";
+    if(active.Sender && waitingForPeer) return "Waiting for receiver";
     if(last==0) return "Waiting for audio";
     if(Stopwatch.GetTimestamp()-last>=2*Stopwatch.Frequency) return "No recent packets";
     return active.Sender?"Sending":"Receiving";
@@ -26,16 +30,19 @@ partial class Program {
     active=null;
  }
  static void StartAudio(Config config) {
+    if(BridgeKey.Read(config.ProtectedKey)==null) throw new InvalidOperationException(BridgeKey.Missing);
+    waitingForPeer=config.Sender;
+    Interlocked.Exchange(ref lastFailure,0);
     quit=false; retrying=false; failure=null;
     Interlocked.Exchange(ref lastPacket,0);
     id=config.DeviceId; delay=config.BufferMs;
     var socket=new UdpClient(config.Sender?0:config.Port);
     try {
        string host=config.Host;
-       // Leave room for a five-digit port and the longest status in 63 characters.
+       // Keep the endpoint readable within NotifyIcon's 63-character limit.
        if(config.Sender && host.Length>16) host=host.Substring(0,13)+"...";
-       title=config.Sender ? "AudioBridge  Send to "+host+":"+config.Port
-                           : "AudioBridge  Receive on UDP "+config.Port;
+       title=config.Sender ? "AudioBridge  TX "+host+":"+config.Port
+                           : "AudioBridge  RX UDP "+config.Port;
        worker=new Thread(delegate() {
           try { StreamAudio(config,socket); }
           catch(Exception e) { failure=e.Message; }
@@ -113,7 +120,8 @@ partial class Program {
           }
           string state=TrayStatus();
           status.Text=state;
-          tray.Text=active==null?"AudioBridge  Stopped":title+" ("+state+")";
+          string detail=(state=="Sending" || state=="Receiving")?state+", Encrypted":state;
+          tray.Text=active==null?"AudioBridge  Stopped":title+" ("+detail+")";
 #if TRAY_TEST
           if(state!=previousState) { LogTray(tray.Text); previousState=state; }
           if(Environment.TickCount-startTick>10000) { exit.PerformClick(); return; }
@@ -123,7 +131,7 @@ partial class Program {
        try {
           try {
              initial=initial??Config.Load();
-             if(initial!=null) StartAudio(initial);
+             if(initial!=null && BridgeKey.Read(initial.ProtectedKey)!=null) StartAudio(initial);
           } catch(Exception e) { MessageBox.Show(e.Message,"AudioBridge"); }
           timer.Start();
 #if TRAY_TEST

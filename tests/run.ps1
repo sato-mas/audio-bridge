@@ -8,5 +8,4 @@ try {
     if ($LASTEXITCODE) { throw 'Audio tests failed' }
     & .\tests\test-settings.ps1
     & .\tests\test-tray.ps1
-    & .\tests\test-quit.ps1
 } finally { Pop-Location }

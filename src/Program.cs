@@ -20,16 +20,17 @@ partial class Program {
     return peak;
  }
  static void CheckAudio() {
+    byte[] ephemeral=BridgeKey.RandomBytes(32);
     diagnostic=true; showStats=true;
     using(UdpClient rx=new UdpClient(new IPEndPoint(IPAddress.Loopback,0)))
     using(UdpClient tx=new UdpClient()) {
        tx.Connect((IPEndPoint)rx.Client.LocalEndPoint);
        Exception error=null;
        Thread worker=new Thread(delegate() {
-          try { Run(true,tx,false); } catch(Exception ex){ error=ex; }
+          try { Run(true,tx,false,0,ephemeral); } catch(Exception ex){ error=ex; }
        });
        worker.Start();
-       try { Run(false,rx,false); } finally { quit=true; worker.Join(); }
+       try { Run(false,rx,false,0,ephemeral); } finally { quit=true; worker.Join(); }
        if(error!=null) throw error;
     }
  }
@@ -62,12 +63,15 @@ partial class Program {
     stream.Send(udp,data,length);
     if(stream.Packets!=before) Interlocked.Exchange(ref lastPacket,Stopwatch.GetTimestamp());
  }
- static void Run(bool send, UdpClient udp, bool probe, int generation=0) {
+ static void Run(bool send, UdpClient udp, bool probe, int generation=0,byte[] secret=null) {
     bool fineTimer=timeBeginPeriod(1)==0;
-    try { RunAudio(send,udp,probe,generation); }
+    try {
+       using(var channel=probe?null:new SecureAudio(secret,send))
+          RunAudio(send,udp,probe,generation,channel);
+    }
     finally { if(fineTimer) timeEndPeriod(1); }
  }
- static void RunAudio(bool send,UdpClient udp,bool probe,int generation) {
+ static void RunAudio(bool send,UdpClient udp,bool probe,int generation,SecureAudio channel) {
     Device dev=Select();
     string current=Id(dev);
     Client c=null; object service=null, sessionControl=null;
@@ -80,7 +84,7 @@ partial class Program {
        iid=(send?typeof(Capture):typeof(Render)).GUID;
        c.Service(ref iid,out service);
        byte[] data=new byte[capacity*4];
-       StreamBuffer stream=new StreamBuffer(delay);
+       StreamBuffer stream=new StreamBuffer(delay,channel);
        IPEndPoint peer=new IPEndPoint(IPAddress.Any,0);
        if(!send) {
           try {
@@ -110,6 +114,12 @@ partial class Program {
           previousTick=now;
           int n; IntPtr ptr;
           if(send) {
+             if(!probe){
+                channel.Poll(udp);
+                waitingForPeer=!channel.Ready;
+                if(stream.Rotate) break;
+                if(channel.Failed) ReportAuthFailure(channel);
+             }
              Capture input=(Capture)service;
              input.Next(out n);
              if(n>0) {
@@ -120,13 +130,17 @@ partial class Program {
                    else Marshal.Copy(ptr,data,0,n*4);
                 } finally { input.ReleaseBuffer(n); }
                 if(showStats) peak=Peak(data,n*4,peak);
-                if(!probe) SendAudio(stream,udp,data,n*4);
+                if(!probe && channel.Ready) SendAudio(stream,udp,data,n*4);
                 if(timer.ElapsedMilliseconds<1000) continue;
              }
           } else {
              Render output=(Render)service;
              int before=stream.Packets;
-             for(int i=0;!probe && i<64 && udp.Available>0;i++) stream.Push(udp.Receive(ref peer));
+             for(int i=0;!probe && i<64 && udp.Available>0;i++){
+                byte[] datagram=udp.Receive(ref peer);
+                channel.Receive(udp,datagram,peer,stream);
+             }
+             if(!probe && channel.Failed) ReportAuthFailure(channel);
              if(stream.Packets!=before) Interlocked.Exchange(ref lastPacket,Stopwatch.GetTimestamp());
              c.Padding(out n);
              n=Math.Min(capacity,720)-n;
@@ -171,6 +185,12 @@ partial class Program {
        Marshal.ReleaseComObject(dev);
     }
  }
+ static void ReportAuthFailure(SecureAudio channel) {
+    channel.Failed=false;
+    long now=Stopwatch.GetTimestamp();
+    if(now-Interlocked.Read(ref lastFailure)>Stopwatch.Frequency) Console.Error.WriteLine("Authentication failed.");
+    Interlocked.Exchange(ref lastFailure,now);
+ }
  static volatile bool retrying;
  static int restartGeneration;
  static void NetworkChanged(object sender,EventArgs e) {
@@ -181,18 +201,22 @@ partial class Program {
  }
  // The audio worker owns the socket. Notifications only request a new stream.
  static void StreamAudio(Config config,UdpClient first) {
+    byte[] secret=BridgeKey.Read(config.ProtectedKey);
+    if(secret==null) throw new InvalidOperationException(BridgeKey.Missing);
     NetworkChange.NetworkAddressChanged+=NetworkChanged;
     SystemEvents.PowerModeChanged+=PowerChanged;
     try {
        while(!quit) {
           int generation=Volatile.Read(ref restartGeneration);
           Interlocked.Exchange(ref lastPacket,0);
+          Interlocked.Exchange(ref lastFailure,0);
+          waitingForPeer=config.Sender;
           try {
              using(var udp=first??new UdpClient(config.Sender?0:config.Port)) {
                 first=null;
                 if(config.Sender) udp.Connect(config.Host,config.Port);
                 devices=(Devices)new Enumerator();
-                try { Run(config.Sender,udp,false,generation); }
+                try { Run(config.Sender,udp,false,generation,secret); }
                 finally { Marshal.ReleaseComObject(devices); devices=null; }
              }
              retrying=true;
@@ -206,6 +230,7 @@ partial class Program {
           for(int i=0;i<15 && !quit && generation==Volatile.Read(ref restartGeneration);i++) Thread.Sleep(100);
        }
     } finally {
+       Array.Clear(secret,0,secret.Length);
        SystemEvents.PowerModeChanged-=PowerChanged;
        NetworkChange.NetworkAddressChanged-=NetworkChanged;
        if(first!=null) first.Dispose();
@@ -292,6 +317,19 @@ partial class Program {
        }
        if(args[0]=="test"){ StreamBuffer.Test(); return 0; }
        string cmd=args[0];
+#if TRAY_TEST
+       if(cmd=="test-packet"){
+          var c=Config.Load();
+          using(var tx=new UdpClient())
+          using(var channel=new SecureAudio(BridgeKey.Read(c.ProtectedKey),true)){
+             tx.Connect(IPAddress.Loopback,c.Port);
+             if(!SpinWait.SpinUntil(delegate{channel.Poll(tx);return channel.Ready;},2000)) return 1;
+             new StreamBuffer(20,channel).Send(tx,new byte[Packet],Packet);
+          }
+          return 0;
+       }
+#endif
+       if(cmd=="key") return BridgeKey.Command(args);
        if(cmd=="devices" || cmd=="check" || cmd=="probe") devices=(Devices)new Enumerator();
        if(cmd=="devices"){ List(); return 0; }
        if(cmd=="check"){ CheckAudio(); return 0; }
@@ -299,7 +337,7 @@ partial class Program {
 
        bool send=cmd=="send";
        if(!send && cmd!="receive") {
-          Console.WriteLine("AudioBridge --license | uninstall | quit | devices | check | probe | test | send --host IP [--port 5000] [--device ID] [--stats | --tray] | receive [--port 5000] [--buffer-ms 20] [--device ID] [--stats | --tray]");
+          Console.WriteLine("AudioBridge key generate|set|copy|status | --license | uninstall | quit | devices | check | probe | test | send --host IP [--port 5000] [--device ID] [--stats | --tray] | receive [--port 5000] [--buffer-ms 20] [--device ID] [--stats | --tray]");
           return cmd=="help"||cmd=="--help"?0:1;
        }
        bool tray=false;
@@ -321,6 +359,9 @@ partial class Program {
 
        var config=new Config {Sender=send,Host=host,Port=port,DeviceId=id,BufferMs=delay};
        config.Validate();
+       var saved=Config.Load();
+       config.ProtectedKey=saved==null?null:saved.ProtectedKey;
+       if(BridgeKey.Read(config.ProtectedKey)==null) throw new InvalidOperationException(BridgeKey.Missing);
        if(tray) {
           RunTray(config);
           return 0;
@@ -356,10 +397,13 @@ class StreamBuffer {
  int used,head,count,seq,session,expected;
  bool initialized,playing;
  readonly Stopwatch age=new Stopwatch();
- public StreamBuffer(int ms) {
+ readonly SecureAudio channel;
+ public bool Rotate {get{return seq>=int.MaxValue-65536;}}
+ public StreamBuffer(int ms,SecureAudio transport=null) {
+    channel=transport;
     target=ms*192;
     ring=new byte[target+19200];
-    packet[0]=65; packet[1]=66; packet[2]=49; packet[3]=0;
+    packet[0]=65; packet[1]=66; packet[2]=50; packet[3]=0;
     BitConverter.GetBytes(Guid.NewGuid().GetHashCode()).CopyTo(packet,4);
  }
  public void Send(UdpClient udp,byte[] src,int length) {
@@ -369,7 +413,8 @@ class StreamBuffer {
        used+=n; i+=n;
        if(used==P) {
           BitConverter.GetBytes(seq++).CopyTo(packet,8);
-          udp.Send(packet,packet.Length); Packets++;
+          if(seq<=0) throw new InvalidOperationException("Audio sequence exhausted.");
+          channel.Send(udp,packet); Packets++;
           used=0;
        }
     }
@@ -388,7 +433,7 @@ class StreamBuffer {
  }
  void Skip(int n){ head=(head+n)%ring.Length; count-=n; }
  public void Push(byte[] data) {
-    if(data.Length!=P+H || BitConverter.ToInt32(data,0)!=0x314241) return;
+    if(data.Length!=P+H || BitConverter.ToInt32(data,0)!=0x324241) return;
     int s=BitConverter.ToInt32(data,4), number=BitConverter.ToInt32(data,8);
     int gap=unchecked(number-expected);
     if(!initialized || session!=s || age.ElapsedMilliseconds>250 || gap>10) {
@@ -574,7 +619,20 @@ class StreamBuffer {
        rx.Client.ReceiveTimeout=2000;
        tx.Connect((IPEndPoint)rx.Client.LocalEndPoint);
        IPEndPoint ep=null;
-       StreamBuffer b=new StreamBuffer(20);
+       byte[] secret=BridgeKey.RandomBytes(32);
+       using(var sender=new SecureAudio(secret,true))
+       using(var receiver=new SecureAudio(secret,false))
+       using(var wrong=new SecureAudio(BridgeKey.RandomBytes(32),false)){
+       StreamBuffer b=new StreamBuffer(20,sender);
+       tx.Client.ReceiveTimeout=2000;
+       sender.Poll(tx);
+       var hello=rx.Receive(ref ep);
+       wrong.Receive(rx,hello,ep,b);
+       if(!wrong.Failed) throw new Exception("Wrong key accepted");
+       receiver.Receive(rx,hello,ep,b);
+       var answer=tx.Receive(ref ep);
+       sender.ControlMessage(tx,answer,ep);
+       if(!sender.Ready) throw new Exception("Handshake failed");
        byte[] src=new byte[P*4],dst=new byte[src.Length];
        Random r=new Random(7);
        byte[] tail=new byte[32];
@@ -582,14 +640,31 @@ class StreamBuffer {
           r.NextBytes(src); b.Send(tx,src,src.Length);
           for(int i=0;i<4;i++) {
              byte[] p=rx.Receive(ref ep);
-             if(j!=1 || i!=1) { b.Push(p); b.Push(p); }
+             if(j==0 && i==0){
+                if(p.Length!=P+H+16) throw new Exception("Unexpected encrypted packet size");
+                using(var restarted=new SecureAudio(secret,false)){
+                   restarted.Receive(rx,hello,ep,b);
+                   IPEndPoint discard=null;
+                   tx.Receive(ref discard);
+                   restarted.Receive(rx,p,ep,b);
+                   if(!restarted.Failed || b.Packets!=4) throw new Exception("Previous session accepted");
+                }
+                p[H]^=1; receiver.Receive(rx,p,ep,b); p[H]^=1;
+                if(!receiver.Failed || b.Packets!=4) throw new Exception("Authentication check failed");
+             }
+             if(j!=1 || i!=1) {
+                int before=b.Packets;
+                receiver.Receive(rx,p,ep,b); receiver.Receive(rx,p,ep,b);
+                if(b.Packets!=before+1) throw new Exception("Replay check failed");
+             }
              else Array.Clear(src,P,P);
           }
           b.Read(dst,dst.Length);
           for(int i=0;i<src.Length;i++) if((i<32?tail[i]:src[i-32])!=dst[i]) throw new Exception("PCM mismatch");
           Buffer.BlockCopy(src,src.Length-32,tail,0,32);
        }
-       Console.WriteLine("PASS: 400 UDP packets, PCM, loss, duplicates, ring wrap");
+       }
+       Console.WriteLine("PASS: encrypted handshake, wrong key, tampering, replay, 400 UDP packets, PCM, loss, duplicates, ring wrap");
     }
  }
 }

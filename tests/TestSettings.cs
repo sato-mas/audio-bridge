@@ -11,7 +11,17 @@ partial class Program {
     using(var rx=new UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,0)))
     using(var tx=new UdpClient()) {
        tx.Connect((System.Net.IPEndPoint)rx.Client.LocalEndPoint);
-       var stream=new StreamBuffer(20);
+       var shared=BridgeKey.RandomBytes(32);
+       using(var sender=new SecureAudio(shared,true))
+       using(var receiver=new SecureAudio(shared,false)){
+       var stream=new StreamBuffer(20,sender);
+       System.Net.IPEndPoint peer=null;
+       rx.Client.ReceiveTimeout=2000;
+       sender.Poll(tx);
+       byte[] hello=rx.Receive(ref peer);
+       receiver.Receive(rx,hello,peer,stream);
+       WaitForAudio(delegate{sender.Poll(tx);return sender.Ready;},"negotiate");
+
        var data=new byte[Packet];
        SendAudio(stream,tx,data,Packet-4);
        if(TrayStatus()!="Waiting for audio") throw new Exception("partial packet");
@@ -21,6 +31,7 @@ partial class Program {
        SendAudio(stream,tx,data,Packet);
        if(TrayStatus()!="Sending") throw new Exception("sender recovery");
     }
+    }
     active=null;
     Console.WriteLine("PASS: sender waiting, UDP send, timeout and recovery");
  }
@@ -28,13 +39,15 @@ partial class Program {
     if(!SpinWait.SpinUntil(condition,5000)) throw new Exception(step+": "+failure);
  }
  static void TestRecovery(Config config) {
-    using(var tx=new UdpClient()) {
+    using(var tx=new UdpClient())
+    using(var channel=new SecureAudio(BridgeKey.Read(config.ProtectedKey),true)){
        tx.Connect("127.0.0.1",config.Port);
-       byte[] packet=new byte[Packet+Header];
-       packet[0]=65; packet[1]=66; packet[2]=49;
+       var output=new StreamBuffer(20,channel);
+       byte[] packet=new byte[Packet];
        for(int i=0;i<3;i++) {
           WaitForAudio(delegate {
-             tx.Send(packet,packet.Length);
+             channel.Poll(tx);
+             if(channel.Ready) output.Send(tx,packet,packet.Length);
              Thread.Sleep(25);
              return TrayStatus()=="Receiving";
           },"receive after restart");
@@ -59,9 +72,24 @@ partial class Program {
  }
  [STAThread]
  static int TestSettings() {
+    try { return RunSettingsTests(); }
+    catch(Exception ex) {
+       Console.Error.WriteLine("Settings test failed: {0} (0x{1:X8})",ex.GetType().Name,ex.HResult);
+       try { Console.Error.WriteLine(ex.Message); } catch { }
+       Console.Error.WriteLine(ex.StackTrace);
+       return 1;
+    }
+ }
+ static int RunSettingsTests() {
     Application.EnableVisualStyles();
     TestSenderStatus();
-    Config c=new Config {Port=49189};
+    string key=BridgeKey.Generate();
+    Config c=new Config {Port=49189,ProtectedKey=BridgeKey.Protect(key)};
+    c.SaveKeyOnly();
+    if(Convert.ToBase64String(BridgeKey.Read(Config.Load().ProtectedKey))!=key) throw new Exception("DPAPI");
+    if(File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"AudioBridge","settings.json")).Contains(key)) throw new Exception("Plain key on disk");
+    try {BridgeKey.Parse("invalid");throw new Exception("Bad key accepted");}catch(ArgumentException){}
+    Console.WriteLine("PASS: DPAPI key roundtrip, storage and validation");
     using(var icon=new Icon(@"assets\AudioBridge.ico",32,32))
     using(var form=new Settings(c,icon)) {
        form.Opacity=0; form.ShowInTaskbar=false; form.Show(); Application.DoEvents();
@@ -85,10 +113,10 @@ partial class Program {
        TestRecovery(c);
        ApplyConfig(c,false);
        using(var occupied=new UdpClient(49190)) {
-          try { ApplyConfig(new Config {Port=49190},false); throw new Exception("busy"); }
+          try { ApplyConfig(new Config {Port=49190,ProtectedKey=c.ProtectedKey},false); throw new Exception("busy"); }
           catch(SocketException) { if(active!=c) throw new Exception("rollback"); }
        }
-       ApplyConfig(new Config {Sender=true,Host="127.0.0.1",Port=49191},false);
+       ApplyConfig(new Config {ProtectedKey=c.ProtectedKey,Sender=true,Host="127.0.0.1",Port=49191},false);
        if(!Config.Load().Sender) throw new Exception("send");
        Console.WriteLine("PASS: settings, mode, save, reload, rollback and live switch");
     } finally { StopAudio(); }

@@ -12,9 +12,13 @@ using Microsoft.Win32;
 public class Config {
  public bool Sender;
  public int Port=5000, BufferMs=20;
- public string Host,DeviceId;
+ public string Host,DeviceId,ProtectedKey;
  const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
+#if TEST_PROFILE
+ static readonly string FileName=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"AudioBridge","settings.json");
+#else
  static readonly string FileName=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AudioBridge","settings.json");
+#endif
  public static bool Startup {
     get { return Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,"AudioBridge",null)!=null; }
  }
@@ -30,18 +34,35 @@ public class Config {
     if(c!=null) c.Validate();
     return c;
  }
- public void Save(bool startup) {
+ public void SaveKeyOnly() { Persist(null); }
+ public void Save(bool startup) { Persist(startup); }
+ static void CommitFile(string temp) {
+    if(!File.Exists(FileName)) { File.Move(temp,FileName); return; }
+    for(int attempt=0;;attempt++) {
+       try { File.Replace(temp,FileName,null); return; }
+       catch(IOException ex) {
+          // A newly written settings file may still be held by a file scanner.
+          int code=ex.HResult & 0xffff;
+          if(attempt>=5 || (code!=32 && code!=33 && code!=1175) || !File.Exists(temp)) throw;
+          System.Threading.Thread.Sleep(50*(attempt+1));
+       }
+    }
+ }
+ void Persist(bool? startup) {
     Directory.CreateDirectory(Path.GetDirectoryName(FileName));
     string temp=FileName+"."+Guid.NewGuid()+".tmp";
     try {
        File.WriteAllText(temp,new JavaScriptSerializer().Serialize(this));
+       if(!startup.HasValue){
+          CommitFile(temp);
+          return;
+       }
        using(var key=Registry.CurrentUser.CreateSubKey(RunKey)) {
           string old=key.GetValue("AudioBridge") as string;
-          string value=startup?"\""+Application.ExecutablePath+"\"":null;
+          string value=startup.Value?"\""+Application.ExecutablePath+"\"":null;
           if(old!=value) SetRun(key,value);
           try {
-             if(File.Exists(FileName)) File.Replace(temp,FileName,null);
-             else File.Move(temp,FileName);
+             CommitFile(temp);
           } catch { if(old!=value) SetRun(key,old); throw; }
        }
     } finally { if(File.Exists(temp)) File.Delete(temp); }
@@ -65,15 +86,16 @@ partial class Program {
  class CopyButton:Button {
     readonly Timer reset=new Timer {Interval=1500};
     bool copied;
-    public CopyButton(string ip) {
-       AccessibleName="Copy IP address "+ip;
+    public CopyButton(string ip):this(()=>ip,"Copy IP address "+ip) {}
+    public CopyButton(Func<string> read,string name) {
+       AccessibleName=name;
        FlatStyle=FlatStyle.Flat;
        FlatAppearance.BorderSize=0;
        FlatAppearance.MouseOverBackColor=Color.FromArgb(230,235,240);
        reset.Tick+=delegate { reset.Stop(); copied=false; Invalidate(); };
        Click+=delegate {
           try {
-             Clipboard.SetText(ip);
+             Clipboard.SetText(read());
              copied=true; Invalidate(); reset.Stop(); reset.Start();
           } catch(Exception e) { MessageBox.Show(e.Message,"Copy IP address"); }
        };
@@ -97,11 +119,35 @@ partial class Program {
        }
     }
  }
+ class KeyButton:Button {
+    readonly bool generate;
+    public KeyButton(bool create){
+       generate=create; FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0;
+       AccessibleName=create?"Generate security key":"Show security key";
+    }
+    protected override void OnPaint(PaintEventArgs e){
+       base.OnPaint(e);
+       var g=e.Graphics;
+       g.SmoothingMode=SmoothingMode.AntiAlias;
+       g.ScaleTransform(Width/32f,Height/32f);
+       using(var p=new Pen(ForeColor,1.8f)){
+          if(generate){
+             g.DrawArc(p,7,7,18,18,0,325);
+             g.DrawLines(p,new[]{new Point(17,11),new Point(24,11),new Point(24,4)});
+          }else{
+             g.DrawBezier(p,5,16,11,6,21,6,27,16);
+             g.DrawBezier(p,5,16,11,26,21,26,27,16);
+             g.DrawEllipse(p,13,13,6,6);
+          }
+       }
+    }
+ }
  partial class Settings:Form {
     readonly ToolTip tips=new ToolTip {AutoPopDelay=10000};
     readonly ComboBox device=new DeviceBox {DropDownStyle=ComboBoxStyle.DropDownList};
     readonly RadioButton sender=new RadioButton {Text="Sender"};
     readonly RadioButton receiver=new RadioButton {Text="Receiver"};
+    readonly TextBox securityKey=new TextBox {UseSystemPasswordChar=true,AccessibleName="Security Key"};
     readonly TextBox destination=new TextBox();
     readonly NumericUpDown port=new NumericUpDown {Minimum=1,Maximum=65535};
     readonly NumericUpDown buffer=new NumericUpDown {Minimum=5,Maximum=500};
@@ -166,6 +212,29 @@ partial class Program {
        sender.CheckedChanged+=delegate { destination.Enabled=sender.Checked; buffer.Enabled=!sender.Checked; };
        sender.Checked=c.Sender; receiver.Checked=!c.Sender;
        destination.Enabled=c.Sender; buffer.Enabled=!c.Sender;
+       y+=66;
+       Caption("Security Key",y);
+       Put(securityKey,156,y+4,222,28);
+       byte[] saved=BridgeKey.Read(c.ProtectedKey);
+       if(saved!=null) securityKey.Text=Convert.ToBase64String(saved);
+       tips.SetToolTip(securityKey,"Use the same key on both PCs. Generate on one PC, then copy and paste on the other.");
+       var reveal=Put(new KeyButton(false),393,y-2,32,32);
+       var copyKey=Put(new CopyButton(delegate {
+          return Convert.ToBase64String(BridgeKey.Parse(securityKey.Text));
+       },"Copy security key"),428,y-2,32,32);
+       var generate=Put(new KeyButton(true),463,y-2,32,32);
+       tips.SetToolTip(reveal,"Show or hide security key");
+       tips.SetToolTip(copyKey,"Copy security key");
+       tips.SetToolTip(generate,"Generate a new security key");
+       reveal.Click+=delegate {
+          securityKey.UseSystemPasswordChar=!securityKey.UseSystemPasswordChar;
+          reveal.AccessibleName=securityKey.UseSystemPasswordChar?"Show security key":"Hide security key";
+       };
+       generate.Click+=delegate {
+          if(securityKey.TextLength>0 && MessageBox.Show(this,"Generate a new security key? Update the other PC with the same key.","AudioBridge",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK) return;
+          securityKey.Text=BridgeKey.Generate();
+          securityKey.Select(0,0);
+       };
        y+=51;
        Put(appName,48,y,446,26);
        y+=38;
@@ -184,7 +253,7 @@ partial class Program {
     bool Commit() {
        try {
           var next=new Config {Sender=sender.Checked,Host=destination.Text.Trim(),Port=(int)port.Value,
-                               DeviceId=ids[device.SelectedIndex],BufferMs=(int)buffer.Value};
+                               DeviceId=ids[device.SelectedIndex],BufferMs=(int)buffer.Value,ProtectedKey=BridgeKey.Protect(securityKey.Text)};
           next.Validate();
           ApplyConfig(next,startup.Checked);
           return true;

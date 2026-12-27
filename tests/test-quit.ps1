@@ -1,8 +1,9 @@
+param([Parameter(Mandatory)][string]$TestExe)
 $ErrorActionPreference='Stop'
 if(Get-Process AudioBridge -ErrorAction SilentlyContinue){throw 'Close existing instances before testing.'}
 function Start-BridgeTest([string]$arguments) {
  $p=[Diagnostics.Process]::new()
- $p.StartInfo.FileName=(Resolve-Path .\dist\AudioBridge.exe).Path
+ $p.StartInfo.FileName=$TestExe
  $p.StartInfo.Arguments=$arguments
  $p.StartInfo.UseShellExecute=$false
  $p.StartInfo.CreateNoWindow=$true
