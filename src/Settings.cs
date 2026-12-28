@@ -28,11 +28,44 @@ public class Config {
     if(Sender && (string.IsNullOrWhiteSpace(Host) || Uri.CheckHostName(Host)==UriHostNameType.Unknown || Uri.CheckHostName(Host)==UriHostNameType.IPv6))
        throw new ArgumentException("Enter an IPv4 address or host name for Destination.");
  }
- public static Config Load() {
-    if(!File.Exists(FileName)) return null;
-    var c=new JavaScriptSerializer().Deserialize<Config>(File.ReadAllText(FileName));
-    if(c!=null) c.Validate();
+ static string ReadSettings() {
+    for(int attempt=0;;attempt++) {
+       try { return File.ReadAllText(FileName); }
+       catch(FileNotFoundException) { return null; }
+       catch(DirectoryNotFoundException) { return null; }
+       catch(IOException ex) {
+          int code=ex.HResult & 0xffff;
+          if(attempt>=5 || (code!=32 && code!=33)) throw;
+          System.Threading.Thread.Sleep(50*(attempt+1));
+       }
+    }
+ }
+ static Config ParseSettings(string text) {
+    var json=new JavaScriptSerializer();
+    var fields=json.DeserializeObject(text) as System.Collections.Generic.Dictionary<string,object>;
+    if(fields==null || !fields.ContainsKey("Sender") || !(fields["Sender"] is bool)
+       || !fields.ContainsKey("Port") || !(fields["Port"] is int)
+       || !fields.ContainsKey("BufferMs") || !(fields["BufferMs"] is int))
+       throw new ArgumentException();
+    foreach(string name in new[]{"Host","DeviceId","ProtectedKey"})
+       if(fields.ContainsKey(name) && fields[name]!=null && !(fields[name] is string))
+          throw new ArgumentException();
+    var c=json.ConvertToType<Config>(fields);
+    c.Validate();
     return c;
+ }
+ public static Config Load(Func<bool> confirmReset=null) {
+    string text=ReadSettings();
+    if(text==null) return null;
+    try { return ParseSettings(text); }
+    catch(Exception ex) {
+       if(!(ex is ArgumentException || ex is InvalidOperationException || ex is FormatException || ex is OverflowException)) throw;
+       if(confirmReset==null) throw new InvalidDataException("Invalid settings. Open AudioBridge without arguments to reset settings.");
+       if(!confirmReset()) throw new OperationCanceledException();
+       if(ReadSettings()!=text) throw new IOException("Settings changed. Restart AudioBridge to load them.");
+       File.Delete(FileName);
+       return null;
+    }
  }
  public void SaveKeyOnly() { Persist(null); }
  public void Save(bool startup) { Persist(startup); }
@@ -87,7 +120,7 @@ partial class Program {
     readonly Timer reset=new Timer {Interval=1500};
     bool copied;
     public CopyButton(string ip):this(()=>ip,"Copy IP address "+ip) {}
-    public CopyButton(Func<string> read,string name) {
+    public CopyButton(Func<string> read,string name,Action onCopied=null) {
        AccessibleName=name;
        FlatStyle=FlatStyle.Flat;
        FlatAppearance.BorderSize=0;
@@ -97,7 +130,8 @@ partial class Program {
           try {
              Clipboard.SetText(read());
              copied=true; Invalidate(); reset.Stop(); reset.Start();
-          } catch(Exception e) { MessageBox.Show(e.Message,"Copy IP address"); }
+             if(onCopied!=null) onCopied();
+          } catch(Exception e) { MessageBox.Show(e.Message,name); }
        };
     }
     protected override void Dispose(bool disposing) {
@@ -207,7 +241,7 @@ partial class Program {
        y+=46;
        var caption=Caption("Buffer (ms)",y);
        Put(buffer,156,y+4,114,28); buffer.Value=c.BufferMs;
-       const string advice="Recommended buffer size:\nWired LAN: 10 ms\nWi-Fi: 20 ms\n\nIncrease the buffer if audio drops out.";
+       const string advice="Suggested starting buffer size:\nWired LAN: 10 ms\nWi-Fi on either PC: 40 ms\n\nIncrease the buffer if audio drops out.";
        tips.SetToolTip(buffer,advice); tips.SetToolTip(caption,advice);
        sender.CheckedChanged+=delegate { destination.Enabled=sender.Checked; buffer.Enabled=!sender.Checked; };
        sender.Checked=c.Sender; receiver.Checked=!c.Sender;
@@ -217,6 +251,11 @@ partial class Program {
        Put(securityKey,156,y+4,222,28);
        byte[] saved=BridgeKey.Read(c.ProtectedKey);
        if(saved!=null) securityKey.Text=Convert.ToBase64String(saved);
+       else if(!string.IsNullOrEmpty(c.ProtectedKey)) Shown+=delegate {
+          MessageBox.Show(this,"The saved security key could not be read. Enter the key again or generate a new one. Other settings have been kept.",
+                          "AudioBridge",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+          securityKey.Focus();
+       };
        tips.SetToolTip(securityKey,"Use the same key on both PCs. Generate on one PC, then copy and paste on the other.");
        var reveal=Put(new KeyButton(false),393,y-2,32,32);
        var copyKey=Put(new CopyButton(delegate {

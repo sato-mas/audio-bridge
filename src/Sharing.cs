@@ -77,14 +77,12 @@ partial class Program {
     }
  }
 
- sealed class SharingPopup:Form {
-    readonly string destination;
-    readonly Color border,detail;
-    readonly Font heading;
+ class BridgePopup:Form {
+    protected readonly Color border,detail;
+    protected readonly Font heading;
     readonly float scale;
-    int Px(int value) { return (int)Math.Round(value*scale); }
-    public SharingPopup(string endpoint) {
-       destination=endpoint;
+    protected int Px(int value) { return (int)Math.Round(value*scale); }
+    protected BridgePopup(int height) {
        FormBorderStyle=FormBorderStyle.None;
        ShowInTaskbar=false;
        StartPosition=FormStartPosition.Manual;
@@ -101,15 +99,14 @@ partial class Program {
        heading=new Font(Font.FontFamily,Font.Size+1,FontStyle.Bold);
        using(var g=CreateGraphics()) scale=g.DpiX/96f;
        Rectangle area=Screen.PrimaryScreen.WorkingArea;
-       ClientSize=new Size(Math.Min(Px(360),area.Width-Px(24)),Px(86));
+       ClientSize=new Size(Math.Min(Px(360),area.Width-Px(24)),Px(height));
        Location=new Point(area.Right-Width-Px(12),area.Bottom-Height-Px(12));
-       AccessibleName="AudioBridge. Audio sharing active. Sending audio to "+destination;
     }
-    protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams {
        get {
           var cp=base.CreateParams;
-          cp.ExStyle|=0x08000000 | 0x80; // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+          cp.ExStyle|=0x80; // WS_EX_TOOLWINDOW
+          if(ShowWithoutActivation) cp.ExStyle|=0x08000000;
           return cp;
        }
     }
@@ -123,8 +120,6 @@ partial class Program {
              g.DrawLine(p,Px(17+3*i),Px(19-bars[i]),Px(17+3*i),Px(19+bars[i]));
        }
        TextRenderer.DrawText(g,"AudioBridge",Font,new Rectangle(Px(35),Px(7),Width-Px(72),Px(24)),detail,flags);
-       TextRenderer.DrawText(g,"Audio sharing active",heading,new Rectangle(Px(13),Px(29),Width-Px(26),Px(24)),ForeColor,flags);
-       TextRenderer.DrawText(g,"Sending audio to "+destination,Font,new Rectangle(Px(13),Px(53),Width-Px(26),Px(23)),detail,flags);
        using(var p=new Pen(detail,scale)) {
           g.DrawLine(p,Width-Px(24),Px(24),Width-Px(14),Px(14));
           g.DrawLine(p,Width-Px(24),Px(14),Width-Px(14),Px(24));
@@ -137,6 +132,21 @@ partial class Program {
     protected override void Dispose(bool disposing) {
        if(disposing && heading!=null) heading.Dispose();
        base.Dispose(disposing);
+    }
+ }
+
+ sealed class SharingPopup:BridgePopup {
+    readonly string destination;
+    public SharingPopup(string endpoint):base(86) {
+       destination=endpoint;
+       AccessibleName="AudioBridge. Audio sharing active. Sending audio to "+destination;
+    }
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override void OnPaint(PaintEventArgs e) {
+       base.OnPaint(e);
+       var flags=TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis;
+       TextRenderer.DrawText(e.Graphics,"Audio sharing active",heading,new Rectangle(Px(13),Px(29),Width-Px(26),Px(24)),ForeColor,flags);
+       TextRenderer.DrawText(e.Graphics,"Sending audio to "+destination,Font,new Rectangle(Px(13),Px(53),Width-Px(26),Px(23)),detail,flags);
     }
  }
 

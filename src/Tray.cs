@@ -12,6 +12,7 @@ partial class Program {
  static string title;
  static long lastPacket,lastFailure;
  static volatile bool waitingForPeer;
+ static AudioQuality quality;
  static string TrayStatus() {
     if(active==null) return "Stopped";
     if(retrying) return "Reconnecting";
@@ -28,6 +29,7 @@ partial class Program {
     if(worker!=null) worker.Join();
     worker=null;
     active=null;
+    quality=null;
  }
  static void StartAudio(Config config) {
     if(BridgeKey.Read(config.ProtectedKey)==null) throw new InvalidOperationException(BridgeKey.Missing);
@@ -43,6 +45,7 @@ partial class Program {
        if(config.Sender && host.Length>16) host=host.Substring(0,13)+"...";
        title=config.Sender ? "AudioBridge  TX "+host+":"+config.Port
                            : "AudioBridge  RX UDP "+config.Port;
+       quality=new AudioQuality();
        worker=new Thread(delegate() {
           try { StreamAudio(config,socket); }
           catch(Exception e) { failure=e.Message; }
@@ -71,6 +74,26 @@ partial class Program {
        RunTrayWindow(initial,show);
     }
  }
+ class ResetSettingsDialog:Form {
+    public ResetSettingsDialog(Icon icon) {
+       Text="AudioBridge"; Icon=icon;
+       Font=new Font("Segoe UI",10);
+       FormBorderStyle=FormBorderStyle.FixedDialog;
+       MaximizeBox=MinimizeBox=false;
+       StartPosition=FormStartPosition.CenterScreen;
+       AutoScaleDimensions=new SizeF(96,96); AutoScaleMode=AutoScaleMode.Dpi;
+       ClientSize=new Size(410,156);
+       Controls.Add(new Label {Text="The settings file is damaged or invalid.\n\nResetting will delete your settings and security key. Start with Windows will stay unchanged.",
+                               Bounds=new Rectangle(18,14,374,92)});
+       Controls.Add(new Button {Text="Reset Settings",DialogResult=DialogResult.OK,
+                                Bounds=new Rectangle(252,108,140,34)});
+    }
+    protected override bool ProcessDialogKey(Keys key) {
+       if(key!=Keys.Escape) return base.ProcessDialogKey(key);
+       DialogResult=DialogResult.Cancel;
+       return true;
+    }
+ }
  static void RunTrayWindow(Config initial,EventWaitHandle show) {
     Application.EnableVisualStyles();
     Application.SetCompatibleTextRenderingDefault(false);
@@ -81,7 +104,13 @@ partial class Program {
     using(var sharing=new SharingNotifications())
     using(var timer=new System.Windows.Forms.Timer()) {
        var status=menu.Items.Add("Stopped");
-       status.Enabled=false;
+       StatisticsPopup stats=null;
+       status.Click+=delegate {
+          if(stats!=null && !stats.IsDisposed) { stats.Activate(); return; }
+          stats=new StatisticsPopup();
+          stats.Show();
+          stats.Activate();
+       };
        Settings dialog=null;
        Action edit=delegate {
           if(dialog!=null) {
@@ -110,7 +139,6 @@ partial class Program {
        tray.Icon=icon;
        tray.Text="AudioBridge";
        tray.ContextMenuStrip=menu;
-       tray.Visible=true;
        timer.Interval=250;
        timer.Tick+=delegate {
           if(stop.WaitOne(0)) { exit.PerformClick(); return; }
@@ -120,8 +148,9 @@ partial class Program {
              tray.ShowBalloonTip(5000,"AudioBridge",error,ToolTipIcon.Error);
           }
           string state=TrayStatus();
+          if(quality!=null) quality.UpdateRate();
           sharing.Update(active);
-          status.Text=state;
+          status.Text=state+"...";
           string detail=(state=="Sending" || state=="Receiving")?state+", Encrypted":state;
           tray.Text=active==null?"AudioBridge  Stopped":title+" ("+detail+")";
 #if TRAY_TEST
@@ -132,7 +161,16 @@ partial class Program {
        };
        try {
           try {
-             initial=initial??Config.Load();
+             initial=initial??Config.Load(delegate {
+                using(var prompt=new ResetSettingsDialog(icon)) return prompt.ShowDialog()==DialogResult.OK;
+             });
+          } catch(OperationCanceledException) { return; }
+          catch(Exception e) {
+             MessageBox.Show(e.Message,"AudioBridge",MessageBoxButtons.OK,MessageBoxIcon.Error);
+             return;
+          }
+          tray.Visible=true;
+          try {
              if(initial!=null && BridgeKey.Read(initial.ProtectedKey)!=null) StartAudio(initial);
           } catch(Exception e) { MessageBox.Show(e.Message,"AudioBridge"); }
           timer.Start();
@@ -141,7 +179,10 @@ partial class Program {
 #endif
           if(active==null) edit();
           if(active!=null && !stop.WaitOne(0)) Application.Run();
-       } finally { tray.Visible=false; StopAudio(); }
+       } finally {
+          if(stats!=null) stats.Dispose();
+          tray.Visible=false; StopAudio();
+       }
     }
  }
 #if TRAY_TEST

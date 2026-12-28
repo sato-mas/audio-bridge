@@ -6,6 +6,140 @@ using System.Net.Sockets;
 using System.Threading;
 using Microsoft.Win32;
 partial class Program {
+ // Keep the user's clipboard untouched when exercising the real CopyButton.
+ static class Clipboard {
+    public static string Text;
+    public static void SetText(string value) { Text=value; }
+ }
+ static void TestPlaybackMetrics() {
+    var q=new AudioQuality();
+    q.RecordGap(0,23);
+    q.RecordGap(TimeSpan.TicksPerSecond,10);
+    q.RecordGap(9*TimeSpan.TicksPerSecond,8);
+    if(q.MaxGap!=23) throw new Exception("Early gap expiry");
+    q.RecordGap(10*TimeSpan.TicksPerSecond,6);
+    if(q.MaxGap!=10) throw new Exception("Gap window");
+    q.Incoming(0,260,true);
+    if(q.MaxGap!=-1) throw new Exception("Gap reset");
+    q.Incoming(12,65,true);
+    if(q.MaxGap<0 || q.Jitter!=-1) throw new Exception("Short gap lost on playback reset");
+    q.NewSession(null);
+    if(q.MaxGap!=-1) throw new Exception("Previous session gap retained");
+    q.Render(0,0,480,true);
+    q.Render(1920,100,0,false);
+    q.Render(960,-40,48,false);
+    q.Render(0,0,480,true);
+    if(q.Underruns!=0 || q.SilentFrames!=0) throw new Exception("Premature silence count");
+    q.Incoming(0,249,false);
+    q.PublishPlayback();
+    var p=q.Playback;
+    if(p.Mean!=5 || p.Min!=0 || p.Max!=10 || p.Correction!=20 || q.SilentFrames!=528 || q.Underruns!=1)
+       throw new Exception("Playback totals");
+    q.Render(960,10,0,false);
+    q.Render(0,0,24,false);
+    q.Incoming(0,5,false);
+    q.PublishPlayback();
+    if(q.Playback.Max!=5 || q.Underruns!=2 || q.SilentFrames!=552) throw new Exception("Refill and resume");
+    q.Render(0,0,480,true);
+    q.Incoming(0,250,false);
+    q.Render(0,0,480,true);
+    q.Render(960,0,0,false);
+    q.Render(0,0,480,false);
+    q.Incoming(0,1500000,true);
+    if(q.Underruns!=2 || q.SilentFrames!=552) throw new Exception("Idle time counted as silence");
+    q.ClearStream();
+    if(q.Playback!=null || q.SilentFrames!=552) throw new Exception("Stream reset");
+    q.SocketErrors=3; q.Rate=200;
+    q.NewSession(null);
+    q.UpdateRate();
+    if(q.Rate!=0 || q.Total!=0 || q.Missing!=0 || q.SilentFrames!=0 || q.Underruns!=0 ||
+       q.SocketErrors!=0 || q.Sessions!=2) throw new Exception("New session counters");
+    var plain=new StreamBuffer(10);
+    var measured=new StreamBuffer(10) {Quality=new AudioQuality()};
+    var packet=new byte[Packet+Header];
+    BitConverter.GetBytes(0x324241).CopyTo(packet,0);
+    var a=new byte[Packet*2]; var b=new byte[a.Length];
+    var random=new Random(123);
+    int seq=0;
+    for(int tick=0;tick<400;tick++) {
+       for(int n=0;n<(tick%20<3?0:2);n++) {
+          BitConverter.GetBytes(seq++).CopyTo(packet,8);
+          random.NextBytes(a);
+          Buffer.BlockCopy(a,0,packet,Header,Packet);
+          plain.Push(packet); measured.Push(packet);
+       }
+       plain.Read(a,a.Length); measured.Read(b,b.Length);
+       for(int i=0;i<a.Length;i++) if(a[i]!=b[i]) throw new Exception("Metrics changed PCM");
+    }
+    if(measured.Quality.Underruns==0 || measured.Quality.SilentFrames==0) throw new Exception("No starvation");
+    Console.WriteLine("PASS: gap expiry, queue and correction, refill silence, byte-identical PCM");
+ }
+ static void TestStatistics() {
+    TestPlaybackMetrics();
+    var peer=new System.Net.IPEndPoint(System.Net.IPAddress.Parse("192.168.1.10"),51000);
+    var q=new AudioQuality();
+    var stream=new StreamBuffer(5) {Quality=q};
+    byte[] data=new byte[Packet+Header];
+    BitConverter.GetBytes(0x324241).CopyTo(data,0);
+    stream.Push(data,peer);
+    data[8]=2; stream.Push(data,peer); stream.Push(data,peer);
+    if(q.Total!=2 || q.Missing!=1 || q.Peer!=peer || q.Jitter<0) throw new Exception("Gap counters");
+    stream.Read(new byte[4*Packet],4*Packet);
+    data[8]=3; stream.Push(data,peer);
+    if(q.Underruns!=1) throw new Exception("Underrun count");
+    data[4]=1; data[8]=30; stream.Push(data,peer);
+    if(q.Sessions!=2 || q.Total!=1 || q.Missing!=0 || q.SilentFrames!=0 || q.Underruns!=0 ||
+       q.Jitter!=-1 || q.MaxGap!=-1) throw new Exception("Session accounting");
+    q.Incoming(0,6,false);
+    if(q.Jitter!=1) throw new Exception("Arrival jitter");
+    try {
+       foreach(bool sender in new[]{false,true}) {
+          active=new Config {Sender=sender,BufferMs=35,Host="private.example",DeviceId="private-device",ProtectedKey="secret-test-key"};
+          quality=new AudioQuality {Mmcss="Audio",Total=1005000,Rate=200,Jitter=0.84,Missing=20,Peer=peer,
+             Playback=new AudioQuality.Interval {Mean=15.4,Min=5,Max=25.8,Correction=42},Underruns=1,SilentFrames=48};
+          quality.RecordGap(quality.Uptime.Elapsed.Ticks,12.4);
+          quality.AudioLoop(); quality.Captured();
+          quality.AudioLoop(); quality.Captured(); quality.UdpCompleted(quality.Uptime.Elapsed.Ticks);
+          Interlocked.Exchange(ref lastPacket,System.Diagnostics.Stopwatch.GetTimestamp());
+          waitingForPeer=false;
+          using(var popup=new StatisticsPopup())
+          using(var bmp=new Bitmap(popup.Width,popup.Height)) {
+             popup.Opacity=0;
+             popup.Show();
+             Application.DoEvents();
+             string report=popup.Diagnostics();
+             if(!report.Contains("MMCSS: Audio") || report.IndexOf("MMCSS:")!=report.LastIndexOf("MMCSS:"))
+                throw new Exception("MMCSS status missing or duplicated");
+             foreach(string label in new[]{"Max loop interval:","GC collections (Gen 0 / 1 / 2):"})
+                if(!report.Contains(label) || report.Contains(label+" \u2014")) throw new Exception("Audio detail: "+label);
+             if(report.Contains("Max UDP receive time:")==sender || report.Contains("Max UDP receive time: \u2014"))
+                throw new Exception("Receiver UDP timing");
+             foreach(string label in new[]{"Max capture gap:","Max UDP send time:"})
+                if(report.Contains(label)!=sender || report.Contains(label+" \u2014")) throw new Exception("Sender detail: "+label);
+             foreach(string label in new[]{"Max receive gap:","Queue min / max:","Inserted silence:"})
+                if(report.Contains(label)==sender) throw new Exception("Receiver metric: "+label);
+             if(report.Contains("Configured buffer: 35 ms")==sender || report.Contains("Queued audio:")==sender)
+                throw new Exception("Receiver buffer diagnostics");
+             if(report.Contains("192.168.") || report.Contains("private") || report.Contains("secret-test-key") ||
+                !report.Contains(sender?"Mode: Sender":"Mode: Receiver") || report.Contains("Arrival jitter")==sender ||
+                report.Contains("Max send gap: "+12.4.ToString("F2")+" ms")!=sender ||
+                report.Contains("Socket errors")!=sender) throw new Exception("Diagnostics content");
+             popup.DrawToBitmap(bmp,new Rectangle(Point.Empty,bmp.Size));
+             bmp.Save(Path.Combine("artifacts",sender?"stats-sender.png":"stats-receiver.png"));
+             Clipboard.Text=null;
+             ((Button)popup.Controls[0]).PerformClick();
+             if(Clipboard.Text!=report) throw new Exception("Copy diagnostics");
+             var elapsed=System.Diagnostics.Stopwatch.StartNew();
+             while(!popup.IsDisposed && elapsed.ElapsedMilliseconds<2000) {
+                Application.DoEvents();
+                Thread.Sleep(10);
+             }
+             if(!popup.IsDisposed || elapsed.ElapsedMilliseconds<700) throw new Exception("Copy dismissal");
+          }
+       }
+    } finally { active=null; quality=null; Interlocked.Exchange(ref lastPacket,0); }
+    Console.WriteLine("PASS: statistics, packet gaps, session reset, jitter, underruns and diagnostic privacy");
+ }
  static void TestSharing(string key) {
     var state=new SharingState();
     var sender=new Config {Sender=true,Host="192.168.1.20",ProtectedKey=BridgeKey.Protect(key)};
@@ -46,7 +180,7 @@ partial class Program {
        var shared=BridgeKey.RandomBytes(32);
        using(var sender=new SecureAudio(shared,true))
        using(var receiver=new SecureAudio(shared,false)){
-       var stream=new StreamBuffer(20,sender);
+       var stream=new StreamBuffer(20,sender) {Quality=new AudioQuality()};
        System.Net.IPEndPoint peer=null;
        rx.Client.ReceiveTimeout=2000;
        sender.Poll(tx);
@@ -59,9 +193,16 @@ partial class Program {
        if(TrayStatus()!="Waiting for audio") throw new Exception("partial packet");
        SendAudio(stream,tx,data,4);
        if(TrayStatus()!="Sending" || !rx.Client.Poll(1000000,SelectMode.SelectRead)) throw new Exception("send");
+       if(stream.Quality.Total!=1 || stream.Quality.MaxGap!=-1) throw new Exception("First audio send");
+       if(stream.Quality.AudioDetails(true).Contains("Max UDP send time: \u2014")) throw new Exception("Missing UDP timing");
+       SendAudio(stream,tx,data,Packet);
+       if(stream.Quality.Total!=2 || stream.Quality.MaxGap<0) throw new Exception("Send gap missing");
        WaitForAudio(()=>TrayStatus()=="No recent packets","sender timeout");
        SendAudio(stream,tx,data,Packet);
+       if(stream.Quality.MaxGap!=-1) throw new Exception("Send gap includes pause");
        if(TrayStatus()!="Sending") throw new Exception("sender recovery");
+       stream.Quality.NewSession(null);
+       if(!stream.Quality.AudioDetails(true).Contains("Max UDP send time: \u2014")) throw new Exception("Stale UDP timing");
     }
     }
     active=null;
@@ -112,8 +253,50 @@ partial class Program {
        return 1;
     }
  }
+ class TestResetDialog:ResetSettingsDialog {
+    public TestResetDialog():base(null) { Opacity=0; ShowInTaskbar=false; }
+    public void Escape() { ProcessDialogKey(Keys.Escape); }
+ }
+ static void TestReset() {
+    string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"AudioBridge");
+    string path=Path.Combine(folder,"settings.json");
+    Func<bool> unexpected=delegate { throw new Exception("Unexpected reset"); };
+    if(Config.Load(unexpected)!=null) throw new Exception("First launch");
+    Directory.CreateDirectory(folder);
+    foreach(string invalid in new[]{"","null","{","[]","{}","{\"Sender\":false,\"Port\":0,\"BufferMs\":20}",
+       "{\"Sender\":false,\"Port\":5000,\"BufferMs\":501}","{\"Sender\":true,\"Port\":5000,\"BufferMs\":20}"}) {
+       File.WriteAllText(path,invalid);
+       try { Config.Load(); throw new Exception("CLI accepted invalid settings"); } catch(InvalidDataException) {}
+       try { Config.Load(()=>false); throw new Exception("Reset not cancelled"); } catch(OperationCanceledException) {}
+       if(File.ReadAllText(path)!=invalid) throw new Exception("Cancel changed settings");
+    }
+    foreach(int action in new[]{0,1,2}) {
+       using(var prompt=new TestResetDialog()) {
+          prompt.Shown+=delegate {
+             if(action==0) prompt.Close();
+             else if(action==1) prompt.Escape();
+             else ((Button)prompt.Controls[1]).PerformClick();
+          };
+          if((prompt.ShowDialog()==DialogResult.OK)!=(action==2)) throw new Exception("Reset dialog");
+       }
+    }
+    if(Config.Load(()=>true)!=null || File.Exists(path)) throw new Exception("Reset failed");
+    var c=new Config {Sender=true,Host="example.org",Port=5999,ProtectedKey="invalid"};
+    File.WriteAllText(path,"{");
+    try { Config.Load(delegate { c.SaveKeyOnly(); return true; }); throw new Exception("Changed file deleted"); }
+    catch(IOException) {}
+    using(File.Open(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None)) {
+       try { Config.Load(unexpected); throw new Exception("Lock ignored"); } catch(IOException) {}
+    }
+    var saved=Config.Load(unexpected);
+    if(!saved.Sender || saved.Host!=c.Host || saved.Port!=5999 || BridgeKey.Read(saved.ProtectedKey)!=null)
+       throw new Exception("Unreadable key lost settings");
+    Console.WriteLine("PASS: first launch, corruption, reset, cancel, concurrent changes, locks and unreadable key");
+ }
  static int RunSettingsTests() {
     Application.EnableVisualStyles();
+    TestReset();
+    TestStatistics();
     TestSenderStatus();
     string key=BridgeKey.Generate();
     TestSharing(key);

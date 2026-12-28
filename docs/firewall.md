@@ -45,6 +45,12 @@ Save the correct mode and port in AudioBridge first. If saved settings exist, th
 .\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10 -Port 5000 -Apply
 ```
 
+To allow multiple senders, pass their addresses as a comma-separated list **instead**. Pass the full list each time. Applying a new list replaces the previous one. AudioBridge does not mix multiple incoming streams. Use one sender at a time.
+
+```powershell
+.\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10,192.168.1.11,192.168.1.12 -Port 5000 -Apply
+```
+
 Keep the **Restore file** path printed on each PC. Run the audit again and check the enabled rules against the table. Other rules or organization policies may still apply. Play audio and confirm **Receiving** on the receiver.
 
 If **Waiting for receiver** persists, check both keys, destination, port, network profile and UDP replies. After an address change, update **Destination** if the receiver moved, or reapply the receiver rule if the sender moved. Reapply the rule after moving the receiver executable or changing its port. Avoid opening the port on Public networks.
@@ -112,6 +118,12 @@ AudioBridge’s `uninstall` leaves firewall rules in place. Preview the matching
 
 ```powershell
 .\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10 -Port 5000 -Apply
+```
+
+複数の送信元を許可する場合は、上のコマンドの代わりに IP アドレスをカンマで区切って指定します。**毎回、許可する IP アドレスをすべて指定してください。** 適用すると以前の一覧が置き換わります。許可した各 PC から受信できますが、複数の音声を同時にミックスする機能はないため、送信は 1 台ずつ行ってください。
+
+```powershell
+.\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10,192.168.1.11,192.168.1.12 -Port 5000 -Apply
 ```
 
 各 PC に表示される **Restore file** のパスを控えてください。引数なしで再度実行し、有効な規則を上の表と照合します。ほかの許可規則や組織のポリシーが適用されている場合もあります。音声を再生し、受信側が **Receiving** になることを確認します。

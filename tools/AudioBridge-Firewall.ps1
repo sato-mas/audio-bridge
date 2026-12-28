@@ -13,9 +13,10 @@
   Show this help without reading or changing firewall settings.
 .PARAMETER Role
   Sender disables matching inbound allows. Receiver also creates a Private
-  UDP allow rule limited to the receiver executable, port and sender address.
+  UDP allow rule limited to the receiver executable, port and sender addresses.
 .PARAMETER SenderIP
-  Private LAN IPv4 address of the other PC. Required when applying Receiver.
+  One or more private LAN IPv4 addresses. Required when applying Receiver.
+  Supply the full list each time. The new list replaces the previous one.
 .PARAMETER Port
   UDP port (1-65535). Defaults to the saved port or 5000.
 .PARAMETER ExePath
@@ -41,6 +42,9 @@
   .\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10 -Port 5000 -Apply
   Allow the sender on a Private network.
 .EXAMPLE
+  .\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10,192.168.1.11,192.168.1.12 -Port 5000 -Apply
+  Allow multiple senders in a single Private UDP rule. Use one sender at a time.
+.EXAMPLE
   .\AudioBridge-Firewall.ps1 -Restore 'path-to-backup.json'
   Undo a previous role change using the printed restore path.
 .EXAMPLE
@@ -54,7 +58,7 @@
 param(
     [Parameter(Mandatory,ParameterSetName='Help')][switch]$Help,
     [Parameter(ParameterSetName='Review')][ValidateSet('Sender','Receiver')][string]$Role,
-    [Parameter(ParameterSetName='Review')][string]$SenderIP,
+    [Parameter(ParameterSetName='Review')][string[]]$SenderIP,
     [Parameter(ParameterSetName='Review')][ValidateRange(1,65535)][int]$Port=5000,
     [Parameter(ParameterSetName='Review')][string]$ExePath,
     [Parameter(ParameterSetName='Review')][Parameter(ParameterSetName='Remove')][switch]$Apply,
@@ -154,11 +158,17 @@ if ($cfg -and ($cfg.Sender -ne ($Role -eq 'Sender') -or $cfg.Port -ne $Port)) {
 if ($Role -eq 'Receiver') {
     if ($Port -lt 1 -or $Port -gt 65535) { throw 'Invalid UDP port.' }
     if ($profiles.NetworkCategory -notcontains 'Private') { throw 'No active Private network.' }
-    if ($SenderIP -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -or
-        ([ipaddress]$SenderIP).IPAddressToString -ne $SenderIP -or
-        $SenderIP -in (Get-NetIPAddress -AddressFamily IPv4).IPAddress) {
-        throw 'Use the other PC sender LAN IPv4 address.'
+    if (!$SenderIP.Count) { throw 'Specify at least one sender LAN IPv4 address with -SenderIP.' }
+    $localIPs=(Get-NetIPAddress -AddressFamily IPv4).IPAddress
+    foreach ($ip in $SenderIP) {
+        $parsed=$null
+        if ($ip -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -or
+            ![ipaddress]::TryParse($ip,[ref]$parsed) -or $parsed.IPAddressToString -ne $ip -or
+            $ip -in $localIPs) {
+            throw "Invalid sender address '$ip'. Use another PC's private LAN IPv4 address."
+        }
     }
+    $SenderIP=@($SenderIP | Sort-Object -Unique)
     if (!$ExePath) {
         if ($running.Count -eq 1) { $ExePath=$running[0] }
         else { $ExePath=Join-Path $PSScriptRoot 'AudioBridge.exe' }
@@ -185,7 +195,8 @@ try {
     if ($change.Created) {
         $added=@($after | Where-Object Name -EQ $change.Created)
         if ($added.Count -ne 1 -or $added[0].Profile -ne 'Private' -or $added[0].Protocol -ne 'UDP' -or
-            $added[0].Port -ne "$Port" -or $added[0].From -ne $SenderIP -or $added[0].Program -ne $exe.FullName) {
+            $added[0].Port -ne "$Port" -or $added[0].Program -ne $exe.FullName -or
+            (($added[0].From -split ',' | Sort-Object -Unique) -join ',') -ne ($SenderIP -join ',')) {
             throw 'Receiver rule verification failed.'
         }
     }

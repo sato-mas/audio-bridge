@@ -10,6 +10,12 @@ using System.Diagnostics;
 partial class Program {
  [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
  [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+ [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+ [DllImport("avrt.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+ static extern IntPtr AvSetMmThreadCharacteristics(string task,ref uint index);
+ [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+ [DllImport("avrt.dll",SetLastError=true)]
+ static extern bool AvRevertMmThreadCharacteristics(IntPtr handle);
  static volatile bool quit;
  static Devices devices;
  static string id;
@@ -65,11 +71,24 @@ partial class Program {
  }
  static void Run(bool send, UdpClient udp, bool probe, int generation=0,byte[] secret=null) {
     bool fineTimer=timeBeginPeriod(1)==0;
+    IntPtr mmcss=IntPtr.Zero;
     try {
+       // Each capture or render worker owns its registration for this stream.
+       if(!probe) {
+          uint index=0;
+          mmcss=AvSetMmThreadCharacteristics("Audio",ref index);
+          string state=mmcss==IntPtr.Zero?"Unavailable (Win32 "+Marshal.GetLastWin32Error()+")":"Audio";
+          if(quality!=null) quality.Mmcss=state;
+          if(showStats) Console.WriteLine((send?"Sender":"Receiver")+" MMCSS: "+state);
+       }
        using(var channel=probe?null:new SecureAudio(secret,send))
           RunAudio(send,udp,probe,generation,channel);
     }
-    finally { if(fineTimer) timeEndPeriod(1); }
+    finally {
+       if(mmcss!=IntPtr.Zero) AvRevertMmThreadCharacteristics(mmcss);
+       if(quality!=null) quality.Mmcss="Inactive";
+       if(fineTimer) timeEndPeriod(1);
+    }
  }
  static void RunAudio(bool send,UdpClient udp,bool probe,int generation,SecureAudio channel) {
     Device dev=Select();
@@ -84,7 +103,8 @@ partial class Program {
        iid=(send?typeof(Capture):typeof(Render)).GUID;
        c.Service(ref iid,out service);
        byte[] data=new byte[capacity*4];
-       StreamBuffer stream=new StreamBuffer(delay,channel);
+       StreamBuffer stream=new StreamBuffer(delay,channel) { Quality=quality };
+       int senderSession=0;
        IPEndPoint peer=new IPEndPoint(IPAddress.Any,0);
        if(!send) {
           try {
@@ -113,10 +133,15 @@ partial class Program {
              unchecked((uint)(now-previousTick))>=2000)) break;
           previousTick=now;
           int n; IntPtr ptr;
+          if(quality!=null) quality.AudioLoop();
           if(send) {
              if(!probe){
                 channel.Poll(udp);
                 waitingForPeer=!channel.Ready;
+                if(quality!=null && channel.SessionCount!=senderSession) {
+                   senderSession=channel.SessionCount;
+                   quality.NewSession((IPEndPoint)udp.Client.RemoteEndPoint);
+                }
                 if(!waitingForPeer) Volatile.Write(ref connectedGeneration,generation);
                 if(stream.Rotate) break;
                 if(channel.Failed) ReportAuthFailure(channel);
@@ -127,6 +152,7 @@ partial class Program {
                 int flags;
                 input.GetBuffer(out ptr,out n,out flags,IntPtr.Zero,IntPtr.Zero);
                 try {
+                   if(quality!=null && n>0) quality.Captured();
                    if((flags&2)!=0) Array.Clear(data,0,n*4);
                    else Marshal.Copy(ptr,data,0,n*4);
                 } finally { input.ReleaseBuffer(n); }
@@ -138,7 +164,9 @@ partial class Program {
              Render output=(Render)service;
              int before=stream.Packets;
              for(int i=0;!probe && i<64 && udp.Available>0;i++){
+                long start=quality==null?0:quality.Uptime.Elapsed.Ticks;
                 byte[] datagram=udp.Receive(ref peer);
+                if(quality!=null) quality.UdpCompleted(start);
                 channel.Receive(udp,datagram,peer,stream);
              }
              if(!probe && channel.Failed) ReportAuthFailure(channel);
@@ -166,6 +194,7 @@ partial class Program {
           }
           if(probe && timer.ElapsedMilliseconds>=200) break;
           if(timer.ElapsedMilliseconds>=1000) {
+             if(quality!=null && !send) quality.PublishPlayback();
              if(showStats) Console.WriteLine("{0} packets={1} peak={2}/32768 {3}",send?"TX":"RX",stream.Packets,peak,send?udp.Client.RemoteEndPoint.ToString():peer.ToString()+stream.Stats);
              stream.Packets=0; peak=0;
              if(diagnostic && total.ElapsedMilliseconds>=2000) break;
@@ -216,6 +245,7 @@ partial class Program {
           Interlocked.Exchange(ref lastPacket,0);
           Interlocked.Exchange(ref lastFailure,0);
           waitingForPeer=config.Sender;
+          if(quality!=null) quality.ClearStream();
           try {
              using(var udp=first??new UdpClient(config.Sender?0:config.Port)) {
                 first=null;
@@ -229,6 +259,7 @@ partial class Program {
           } catch(COMException e) {
              Console.Error.WriteLine("WASAPI 0x{0:X}: {1}. Retrying...",e.ErrorCode,e.Message);
           } catch(SocketException e) {
+             if(config.Sender && quality!=null) quality.SocketErrors++;
              Console.Error.WriteLine("UDP {0}: {1}. Retrying...",e.SocketErrorCode,e.Message);
           }
           retrying=true;
@@ -402,6 +433,7 @@ class StreamBuffer {
  readonly byte[] ring;
  readonly int target;
  public int Packets;
+ public AudioQuality Quality;
  int used,head,count,seq,session,expected;
  bool initialized,playing;
  readonly Stopwatch age=new Stopwatch();
@@ -422,7 +454,8 @@ class StreamBuffer {
        if(used==P) {
           BitConverter.GetBytes(seq++).CopyTo(packet,8);
           if(seq<=0) throw new InvalidOperationException("Audio sequence exhausted.");
-          channel.Send(udp,packet); Packets++;
+          channel.Send(udp,packet,Quality); Packets++;
+          if(Quality!=null) Quality.PacketCompleted();
           used=0;
        }
     }
@@ -440,11 +473,17 @@ class StreamBuffer {
     count+=P;
  }
  void Skip(int n){ head=(head+n)%ring.Length; count-=n; }
- public void Push(byte[] data) {
+ public void Push(byte[] data,IPEndPoint peer=null) {
     if(data.Length!=P+H || BitConverter.ToInt32(data,0)!=0x324241) return;
     int s=BitConverter.ToInt32(data,4), number=BitConverter.ToInt32(data,8);
     int gap=unchecked(number-expected);
-    if(!initialized || session!=s || age.ElapsedMilliseconds>250 || gap>10) {
+    bool newSession=!initialized || session!=s;
+    bool reset=newSession || age.ElapsedMilliseconds>250 || gap>10;
+    if(Quality!=null && (newSession || gap>=0)) {
+       if(newSession) Quality.NewSession(peer);
+       Quality.Incoming(newSession?0:gap,age.Elapsed.TotalMilliseconds,reset);
+    }
+    if(reset) {
        initialized=true; session=s; count=head=0; playing=false; ResetClock();
     } else {
        if(gap<0) return;
@@ -522,7 +561,10 @@ class StreamBuffer {
     // Keep at least one packet in reserve for short buffer settings.
     int reserve=Math.Min(length,1920)+P;
     int goal=Math.Max(target,reserve);
-    if(!playing && count<goal) { Array.Clear(dst,0,length); return; }
+    if(!playing && count<goal) {
+       if(Quality!=null) Quality.Render(count,ppm,length/4,true);
+       Array.Clear(dst,0,length); return;
+    }
     playing=true;
     // An extra millisecond of headroom absorbs fractional drift at the packet boundary.
     int desired=Math.Max(target,reserve+192);
@@ -539,6 +581,7 @@ class StreamBuffer {
     Skip(consumed*4);
     history=Math.Min(Taps-1,history+consumed);
     phase=cursor-consumed;
+    if(Quality!=null) Quality.Render(count,ppm,(length-written)/4,false);
     if(written<length || phase>=1) {
        Array.Clear(dst,written,length-written);
        playing=false;

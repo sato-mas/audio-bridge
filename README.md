@@ -10,15 +10,19 @@
 
 Listen to audio from one Windows 11 PC on another over your LAN. Playback continues on the sending PC.
 
-**[Download the latest AudioBridge.exe](https://github.com/sato-mas/audio-bridge/releases/latest/download/AudioBridge.exe)**
+**[Download the latest release](https://github.com/sato-mas/audio-bridge/releases/latest)**
 
-[What's new in v1.4.0](docs/releases/v1.4.0.md) · [Quick start](#quick-start)
+Choose `AudioBridge-x64.zip` for Intel or AMD PCs and `AudioBridge-arm64.zip` for Windows on Arm. Each ZIP contains only `AudioBridge.exe`.
+
+[What's new in v1.5.0](docs/releases/v1.5.0.md) · [Quick start](#quick-start)
 
 ## Two PCs, one headset
 
 ![PC A sends audio over the LAN to PC B. Headphones connected to PC B play both PCs.](docs/images/dual-pc.png)
 
-On a Dell monitor with Picture-by-Picture (PBP), you can see both PCs side by side. Picture-in-Picture (PIP) puts one in a smaller window. [Mouse Without Borders](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders) lets you share a keyboard and mouse. To share audio, plug your headphones into **PC B**, set it to **Receiver**, and run **Sender** on **PC A**. Both PCs play through the headphones even as you move the pointer between desktops.
+On a Dell monitor with Picture-by-Picture (PBP), you can see both PCs side by side. Picture-in-Picture (PIP) puts one in a smaller window. [Mouse Without Borders](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders) lets you share a keyboard and mouse.
+
+To share audio, plug your headphones into **PC B**, set it to **Receiver**, and run **Sender** on **PC A**. Both PCs play through the headphones even as you move the pointer between desktops.
 
 AudioBridge also works with separate monitors and keyboards.
 
@@ -36,7 +40,7 @@ Enter the receiver’s **Local IP** (right) in the sender’s **Destination** fi
 
 ## Features
 
-- One executable for both PCs. No virtual audio driver required.
+- One executable per architecture supports both Sender and Receiver. No virtual audio driver required.
 - WASAPI loopback capture and uncompressed 48 kHz, 16-bit stereo audio.
 - Adjustable receive buffer and automatic clock drift correction.
 - System tray controls, optional startup at sign-in, and a PowerShell CLI.
@@ -45,7 +49,7 @@ Enter the receiver’s **Local IP** (right) in the sender’s **Destination** fi
 
 **Update both PCs together.** This build requires AES-256-GCM and cannot communicate with v1.2.0 or earlier. Existing settings are retained. On a normal launch with no usable key, Settings opens before streaming starts.
 
-1. Download **AudioBridge.exe** from [Releases](https://github.com/sato-mas/audio-bridge/releases) and copy it to both PCs. The source archives do not include the executable.
+1. On each PC, download the matching ZIP from [Releases](https://github.com/sato-mas/audio-bridge/releases) and extract **AudioBridge.exe**. To upgrade, exit AudioBridge and replace the EXE in its current folder. The source archives do not include the executable.
 2. On the listening PC, open AudioBridge and select **Receiver**. Leave **Port** at `5000` and **Buffer** at `20` ms. Note the **Local IP** for your LAN adapter. Click **Generate** beside **Security Key**, copy the key, and select **OK**.
 3. On the other PC, select **Sender**. Enter the receiver's address in **Destination**, use the same port, paste the shared key into **Security Key**, and select **OK**. Play audio through the selected device.
 
@@ -53,36 +57,9 @@ Enter the receiver’s **Local IP** (right) in the sender’s **Destination** fi
 
 See the optional [Windows Firewall guide](docs/firewall.md#english) to review or restrict inbound rules on each PC.
 
-## Security Key
-
-Generate a key on just one PC. The eye reveals the value, Copy copies it, and Generate replaces the field after confirmation if it already contains a key. Apply or OK saves the field. Cancel discards unapplied edits. Only a Base64 encoding of 32 bytes (44 characters) is accepted. Anyone who knows the key can participate. To rotate it, generate a new key and replace it on both PCs.
-
-GUI and CLI use the same Windows user profile. Run the first two commands on one PC and the third on the other. Paste the key at the masked prompt. Never put the key in command-line arguments. Type `YES` when prompted to replace an existing key. Restart running streams after CLI changes.
-
-```powershell
-.\AudioBridge.exe key generate | Out-Host
-.\AudioBridge.exe key copy | Out-Host
-.\AudioBridge.exe key set | Out-Host
-.\AudioBridge.exe key status | Out-Host
-```
-
-`send` and `receive` (including `--tray`) require a saved key. **Waiting for receiver** means the sender is waiting for an authenticated reply. **Authentication failed** on the receiver can indicate a different key. Check the key, UDP port and firewall on both PCs. `check` uses a temporary key on localhost.
-
-## Sharing notification
-
-In both tray and CLI mode, the sender shows **Audio sharing active** and the destination for five seconds on the first authenticated connection, including after sign-in. It appears again when you unlock Windows while connected, or when the sender connects after sleep, a destination or port change, or a key change. Silence and brief network interruptions do not trigger another popup.
-
-The popup is silent and leaves keyboard focus where it is. Closing it only dismisses the notice. To stop sharing, exit the sender.
-
 ## Settings
 
-Right-click the blue waveform in the system tray and select **Settings...**. **Apply** saves changes and restarts the stream. **OK** also closes the dialog. **Cancel** discards unapplied changes.
-
-Only one tray instance runs per user in each Windows session. Launching the EXE again or running another command with `--tray` opens the existing **Settings** window. New command-line settings are ignored. Commands without `--tray` can still run independently.
-
-Hover over the tray icon or right-click it to check the stream. **Waiting for audio** appears until the first audio packet is sent or received. **Sending** means the sender has successfully passed a packet to the local UDP socket. It does not confirm delivery to the receiver. **Receiving** means a valid audio packet has arrived. Both modes show **No recent packets** after two seconds without another packet. This can also happen when the sender has no audio to capture.
-
-Both tray and CLI modes reopen UDP and the audio device after Windows resumes or a local IP address changes. Buffered audio is discarded. During streaming, AudioBridge retries socket and WASAPI errors every 1.5 seconds. If packets simply stop arriving, the receiver keeps listening and resumes automatically. If the receiver's IP changes, update any fixed destination IP on the sender.
+Double-click `AudioBridge.exe`. On first launch, **Receiver** is selected and streaming waits until you choose **Apply** or **OK**. Later launches use your saved settings. To make changes, right-click the blue waveform in the system tray and select **Settings...**.
 
 | Control | What it does |
 | --- | --- |
@@ -91,14 +68,83 @@ Both tray and CLI modes reopen UDP and the audio device after Windows resumes or
 | Destination | Receiver’s IPv4 address or hostname. Sender only. |
 | Port | UDP port 1–65535. Use the same value on both PCs. |
 | Device | Select a playback device or follow the Windows default with **Default Device**. |
-| Buffer (ms) | Receiver only, 5–500 ms. Try 10 ms on Ethernet or 20 ms on Wi-Fi. Increase to 40 ms if audio drops out. |
+| Buffer (ms) | Receiver only, 5–500 ms (default 20 ms). Start with 10 ms when both PCs use Ethernet. If either PC uses Wi-Fi, try 40 ms as a provisional starting point. Adjust for dropouts and latency. Hover over the label or field for recommendations. |
+| Security Key | Paste the shared key or generate one on a single PC. See [Security Key](#security-key). |
 | Start with Windows | Start in the tray at sign-in for the current user. Off by default. |
 
-Settings are saved in `%LOCALAPPDATA%\AudioBridge\settings.json`. Startup uses the `AudioBridge` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Reapply the option after moving the EXE. AudioBridge runs in your user session. Use Windows Volume Mixer to adjust receiver volume independently.
+**Apply** saves changes and restarts the stream. **OK** also closes the window. **Cancel** discards unapplied changes. The window follows your Windows app theme and accent color, adjusting brightness for readability.
+
+Settings are saved in `%LOCALAPPDATA%\AudioBridge\settings.json`. Startup uses the `AudioBridge` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. To disable startup, clear **Start with Windows** and select **OK**. Reapply the option after moving the EXE.
+
+If the settings file is damaged, launch AudioBridge without arguments and choose **Reset Settings** to delete the saved settings and key. AudioBridge keeps no automatic backup. **Start with Windows** stays unchanged. Close the prompt with × or Esc to exit without changing the file. If only the key is unreadable, you can enter it again and keep your other settings.
+
+## Sharing notification
+
+In both tray and CLI mode, the sender shows **Audio sharing active** and the destination in the lower-right corner for five seconds on the first authenticated connection, including after sign-in. It appears again when you unlock Windows while connected, or when the sender connects after sleep, a destination or port change, or a key change. Silence and brief network interruptions do not trigger another popup.
+
+The popup is silent and leaves keyboard focus where it is. Closing it only dismisses the notice. To stop sharing, exit the sender.
+
+## Security Key
+
+Generate a key on just one PC. The eye reveals the value, Copy copies it, and Generate replaces the field after confirmation if it already contains a key. Apply or OK saves the field. Cancel discards unapplied edits. Only a Base64 encoding of 32 bytes (44 characters) is accepted. Anyone who knows the key can participate. To rotate it, generate a new key and replace it on both PCs.
+
+For command-line instructions, see [Manage the Security Key](#manage-the-security-key) under PowerShell.
+
+## System tray
+
+AudioBridge runs in your Windows user session. You can close the terminal after starting with `--tray`. Check the hidden icons if necessary. Hover over the blue waveform to see the destination or listening port. Right-click it to check the status or choose **Exit** to stop the tray instance.
+
+Only one tray instance runs per user in each Windows session. Launching the EXE again or running another command with `--tray` opens the existing **Settings** window. New command-line settings are ignored. Commands without `--tray` can still run independently.
+
+| Status | Meaning |
+| --- | --- |
+| Waiting for receiver | The sender is waiting for an authenticated reply. |
+| Authentication failed | Check that the Security Key matches on both PCs. |
+| Waiting for audio | Waiting for the first audio packet to be sent or received. |
+| Sending | The local UDP socket accepted audio within the last two seconds. This does not confirm delivery. |
+| Receiving | A valid audio packet arrived within the last two seconds. |
+| No recent packets | No audio packets have been sent or received for at least two seconds. The source may be silent. |
+| Reconnecting | AudioBridge is reopening the audio device or UDP socket. |
+| Stopped | No stream is active. |
+
+Both tray and CLI modes reopen UDP and the audio device after Windows resumes or a local IP address changes. Buffered audio is discarded. During streaming, AudioBridge retries socket and WASAPI errors every 1.5 seconds. If packets simply stop arriving, the receiver keeps listening and resumes automatically. If the receiver's IP changes, update any fixed destination IP on the sender.
+
+## Stream statistics
+
+Right-click the tray icon and select the status at the top of the menu. The panel refreshes once a second. Click outside it, press Esc, or select × to close it. Only the **Copy diagnostics** icon at the bottom right copies the report. The panel closes shortly after a successful copy. The report omits the peer address, device ID, computer and user names, and Security Key.
+
+Packet totals, missing packets, socket errors, underruns, inserted silence and GC counts restart with each authenticated session, matching **Session age**. Audio data includes encrypted audio datagrams, excluding control traffic and IP/UDP headers. The sender reports local activity only. The receiver counts gaps in authenticated audio sequence numbers. **Reconnections** counts subsequent sessions since startup or the last settings change. A brief pause alone does not start a new session.
+
+- **Max send gap** measures the longest interval between successful audio UDP sends on the sender. **Max receive gap** measures the longest interval between accepted audio packets on the receiver. Both cover the last 10 seconds and reset on a new session or a pause over 250 ms. Neither measures one-way latency. **Arrival jitter** measures variation in arrival intervals. Packet batching and local scheduling can affect all three values.
+- On both PCs, **Copy diagnostics** shows whether the capture or playback thread registered with Windows Multimedia Class Scheduler Service (**MMCSS**). If registration fails, streaming continues at normal priority. Both reports show the longest interval between audio loop starts (Max loop interval) over the last 10 seconds. The sender also reports the longest WASAPI capture interval (Max capture gap) and UDP send call after encryption (Max UDP send time). The receiver reports the longest UDP receive call after data becomes available (Max UDP receive time), excluding packet arrival wait and decryption. Capture gaps over 250 ms restart the capture window. GC collections shows process-wide counts by generation for this session. The peaks may occur at different times.
+- **Configured buffer** shows the receiver setting. **Queued audio** and **Queue min / max** show the mean and range of audio remaining after each playback read over the last completed one-second interval. **Clock correction** is the average over the same reads. These values do not measure end-to-end latency.
+- **Underruns** counts continuous periods when playback runs short. **Inserted silence** totals silence added during these periods, including refill time. Initial buffering and silence used to replace missing packets are excluded. The receiver waits for audio packets to resume before counting a shortage. A receive gap of 250 ms or longer discards the pending shortage and its silence without clearing earlier events.
 
 ## PowerShell
 
-Run these commands from the directory containing the EXE. Replace the example address with the receiver’s IPv4 address. Use `| Out-Host` to keep PowerShell waiting for the GUI executable.
+Run these commands from the directory containing the EXE. Replace the example address with the receiver’s IPv4 address. Use `| Out-Host` to keep PowerShell waiting for the GUI executable. Normal launch and `--tray` open no console. Check `$LASTEXITCODE` after the command finishes.
+
+### Manage the Security Key
+
+Settings and PowerShell share the key saved for the current Windows user. Use `key status` to check an existing setup. For a new setup, generate and copy the key on one PC, then run `key set` on the other.
+
+```powershell
+# Generate and copy on one PC
+.\AudioBridge.exe key generate | Out-Host
+.\AudioBridge.exe key copy | Out-Host
+
+# Paste and save on the other PC
+.\AudioBridge.exe key set | Out-Host
+
+# Check the saved key status on either PC
+.\AudioBridge.exe key status | Out-Host
+```
+
+Paste the key at the masked prompt. Never put the key in command-line arguments. Type `YES` when prompted to replace an existing key. Restart running streams after changing the key.
+
+### Send, receive and quit
+
+`send` and `receive` (including `--tray`) require a saved key. `check` uses a temporary key on localhost.
 
 ```powershell
 # Receiver
@@ -109,12 +155,12 @@ Run these commands from the directory containing the EXE. Replace the example ad
 
 # List devices or start in the tray
 .\AudioBridge.exe devices | Out-Host
-.\AudioBridge.exe receive --port 5000 --tray
+.\AudioBridge.exe receive --port 5000 --buffer-ms 20 --tray
 .\AudioBridge.exe send --host 192.168.1.20 --port 5000 --tray
 ```
 
-- Add `--device "ID"` to pin either mode to a device. CLI arguments override saved settings for that run. Save in Settings to persist changes.
-- Use either `--stats` for per-second statistics or `--tray` for background operation. The tray tooltip shows the endpoint and reconnect status.
+- Use `devices` to list active playback devices. Add `--device "ID"` to pin either mode to a device. CLI arguments override saved settings for that run. Save in Settings to persist changes.
+- By default, `send` and `receive` show startup information and errors. Choose `--stats` for per-second statistics or `--tray` for background operation. You cannot combine them.
 - When prompted, press **Q** or **q** without Enter. Use **Exit** to stop one tray instance.
 - `.\AudioBridge.exe quit | Out-Host` requests shutdown of **all** instances for your user in this Windows session. Unapplied changes are lost.
 
@@ -123,19 +169,33 @@ Run these commands from the directory containing the EXE. Replace the example ad
 | Symptom | What to check |
 | --- | --- |
 | TX peak stays at zero | Play audio on the selected sender device. |
-| TX is active but RX packets stay at zero | Verify the destination, UDP port and inbound firewall rule for the active network profile. |
+| TX is active but RX packets stay at zero | Verify the destination, shared key, UDP port and inbound firewall rule for the active network profile. |
 | RX peak rises but nothing is audible | Check the receiver’s output device and AudioBridge in Volume Mixer. |
 | Sound breaks up | Increase the receive buffer and check for network interruptions. |
 
-Run `.\AudioBridge.exe check | Out-Host` to play a short tone and send captured audio over localhost. TX and RX peaks should rise in the first second. The test does not feed received audio back to the speakers. Use `probe` to open capture and silent playback briefly, or `test` for synthetic PCM and UDP tests.
+`--stats` shows packet counts and peak levels. TX measures captured audio and RX measures audio passed to playback. Continuous playback produces about 200 packets per second.
+
+Run `.\AudioBridge.exe check | Out-Host` to play a short tone through the default device and send captured audio over localhost. The test always shows statistics and never plays received audio back. TX and RX peaks should rise in the first second. The second is usually quiet.
+
+`probe` opens loopback capture and silent playback on the default device for about 200 ms each. `test` checks local UDP and synthetic PCM, including one-hour clock simulations and 30-second PCM runs. Check actual sound quality with two PCs.
+
+## Volume Mixer
+
+On the receiver, look for AudioBridge and its blue waveform icon in Windows Volume Mixer to adjust its volume independently. The icon is embedded in the EXE.
 
 ## Audio and transport
 
-Each 5 ms audio datagram carries a 12-byte authenticated AB2 header, 960 encrypted PCM bytes and a 16-byte GCM tag (988 bytes total). A 68-byte HMAC-SHA256 handshake exchanges fresh random values for session key derivation. The header includes a session identifier and increasing sequence number and serves as the GCM nonce. The receiver rejects duplicate or older sequence numbers within a session. The sender periodically checks for replies, including during silence.
+AudioBridge runs in the signed-in user session and does not install a Windows service. It sends uncompressed 48 kHz, 16-bit signed little-endian stereo PCM (1.536 Mbps before headers). Each 5 ms audio datagram carries a 12-byte authenticated AB2 header, 960 encrypted PCM bytes and a 16-byte GCM tag (988 bytes total). A 68-byte HMAC-SHA256 handshake exchanges fresh random values for session key derivation. The header includes a session identifier and increasing sequence number and serves as the GCM nonce. The receiver rejects duplicate or older sequence numbers within a session. The sender periodically checks for replies, including during silence.
 
-The receiver fills short gaps with silence and drops duplicate or late packets. It adjusts consumption by up to ±500 ppm using 16-tap windowed sinc interpolation, adding about 0.17 ms of filter delay. Large interruptions can still cause skips or rebuffering.
+The receiver inserts silence for short gaps, discards duplicate or late packets, drops old audio if the queue grows too large and refills the buffer if it runs dry.
 
-The startup threshold is the larger of the configured buffer and one WASAPI request (capped at 10 ms) plus 5 ms. With 10 ms requests, settings of 5 or 10 ms start at 15 ms and target 16 ms. A 20 ms setting targets 20 ms. In `--stats`, `buffer` is the queue remaining after a read, not end-to-end latency. Positive `correction` means faster consumption. Network jitter also affects this value.
+### Automatic clock drift correction
+
+The receiver automatically smooths queue measurements and adjusts both channels together using 16-tap windowed sinc interpolation. No sender configuration is needed. Correction is limited to ±500 ppm (±0.05%) with a fixed filter delay of eight frames (about 0.17 ms). Large interruptions, jitter or packet loss can still cause dropouts.
+
+The startup threshold is the larger of the configured buffer and one WASAPI request (capped at 10 ms) plus 5 ms. With 10 ms requests, settings of 5 or 10 ms start at 15 ms and target 16 ms. A 20 ms setting targets 20 ms. Actual startup levels depend on packet arrival and read sizes.
+
+In `receive --stats`, `buffer` is the queue remaining after a read. End-to-end latency also includes network and device delays. Positive `correction` means faster consumption and negative values mean slower consumption. Network jitter affects this value. Correction resets on starvation, a session change or a forced drop of excess audio.
 
 ## Privacy policy
 
@@ -157,18 +217,24 @@ Close the completion dialog and delete AudioBridge.exe. If you no longer need th
 
 If the command is unavailable, clear **Start with Windows**, select **OK**, choose **Exit** in the tray and delete the EXE and %LOCALAPPDATA%\AudioBridge\settings.json.
 
-## Build and release
+## Build and test
 
-Use PowerShell on Windows 11 with the 64-bit .NET Framework 4.x C# compiler. Close all AudioBridge instances before running tests and keep them closed until the tests finish.
+Build on Windows 11 with PowerShell 7 (pwsh) and .NET Framework 4.8.1. The build uses the Roslyn compiler included with PowerShell 7. Run these commands from the repository root.
 
 ```powershell
 .\build.ps1
 .\tests\run.ps1
 ```
 
-The build reads [VERSION](VERSION) and produces `dist/AudioBridge.exe`. The test suite also checks settings, tray operation and shutdown. Test outputs go to `artifacts/`. Source code is in [src](src/), tests in [tests](tests/), and the embedded icon in [assets](assets/). Regenerate the icon with `tools/make-icon.ps1`.
+- The build reads [VERSION](VERSION) and produces `dist/x64/AudioBridge.exe` and `dist/arm64/AudioBridge.exe`. Both release ZIPs and `SHA256SUMS.txt` (SHA-256 of each ZIP) are written to `dist/`. The local test suite extracts and tests the package for the host OS architecture.
+- Close all AudioBridge instances before testing and keep them closed until the suite finishes. The tests cover local UDP, settings, tray operation and shutdown.
+- Source code is in [src](src/), tests in [tests](tests/), and the embedded icon in [assets](assets/). Regenerate the icon with `tools/make-icon.ps1`. Test outputs go to `artifacts/`.
 
-[GitHub Actions](.github/workflows/release.yml) builds and tests UDP, PCM and clock correction on pushes and pull requests to `main`. Run the GUI and audio device tests locally. To publish a new release, update and commit `VERSION` in `vMAJOR.MINOR.PATCH` format, then run the following for a new tag. Pushing the tag publishes the tested executable with the tag’s version.
+## GitHub Releases
+
+[GitHub Actions](.github/workflows/release.yml) builds both packages and tests UDP, PCM and clock correction on x64 and ARM64 Windows runners on pushes and pull requests to `main`. Run the GUI and audio device tests locally.
+
+Update [VERSION](VERSION) in `vMAJOR.MINOR.PATCH` format and prepare bilingual notes in `docs/releases/vMAJOR.MINOR.PATCH.md` with `## What's new` and `## 日本語` sections. Commit the changes, then run the following commands.
 
 ```powershell
 $tag = (Get-Content VERSION -Raw).Trim()
@@ -176,6 +242,8 @@ git tag $tag
 git push origin main
 git push origin $tag
 ```
+
+Pushing the tag starts publication. GitHub Actions checks that the tag matches `VERSION` and publishes both tested ZIPs and `SHA256SUMS.txt` with the bilingual notes. GitHub’s source archives do not include the EXE.
 
 ## License
 

@@ -14,11 +14,13 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 10
+    outputs:
+      assets: ${{ steps.binary.outputs.assets }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Build Windows executable
+      - name: Build x64 and ARM64 packages
         shell: pwsh
         run: |
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
@@ -26,11 +28,20 @@ jobs:
           } else {
             ./build.ps1
           }
-      - name: Test UDP, PCM and clock correction
+      - name: Test packaged x64 executable
+        shell: pwsh
+        run: ./tests/test-package.ps1 -Architecture x64 -CompareLocal
+      - name: Record release asset metadata
+        id: binary
         shell: pwsh
         run: |
-          ./dist/AudioBridge.exe test | Out-Host
-          if ($LASTEXITCODE -ne 0) { throw 'Audio tests failed' }
+          $assets = foreach ($name in 'AudioBridge-x64.zip','AudioBridge-arm64.zip','SHA256SUMS.txt') {
+            $file = Get-Item -LiteralPath "dist/$name" -ErrorAction Stop
+            $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$name · $($file.Length) bytes · SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
+            [pscustomobject]@{name=$name; bytes=$file.Length; sha256=$hash}
+          }
+          "assets=$(ConvertTo-Json -InputObject $assets -Compress)" >> $env:GITHUB_OUTPUT
       - name: Prepare English and Japanese release notes
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
@@ -50,27 +61,87 @@ jobs:
           }
           Copy-Item -LiteralPath $path -Destination dist/notes.md
       - uses: actions/upload-artifact@v7
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         with:
           name: audio-bridge-windows
           path: |
-            dist/AudioBridge.exe
+            dist/AudioBridge-x64.zip
+            dist/AudioBridge-arm64.zip
+            dist/SHA256SUMS.txt
             dist/notes.md
           if-no-files-found: error
           retention-days: 1
 
-  release:
+  arm64:
     needs: windows
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: audio-bridge-windows
+          path: dist
+      - name: Test packaged ARM64 executable
+        shell: pwsh
+        run: ./tests/test-package.ps1 -Architecture arm64
+
+  release:
+    needs: [windows, arm64]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    env:
+      EXPECTED_ASSETS: ${{ needs.windows.outputs.assets }}
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
           name: audio-bridge-windows
-      - name: Publish tested executable
+      - name: Check CI artifact before publishing
+        shell: pwsh
+        run: |
+          foreach ($item in ($env:EXPECTED_ASSETS | ConvertFrom-Json)) {
+            $file = Get-Item -LiteralPath $item.name -ErrorAction Stop
+            if ($file.Length -ne $item.bytes -or (Get-FileHash $file.FullName -Algorithm SHA256).Hash -ine $item.sha256) {
+              throw "CI artifact mismatch for $($item.name)"
+            }
+          }
+      - name: Publish tested packages
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" AudioBridge.exe --verify-tag --notes-file notes.md --title "AudioBridge $GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" AudioBridge-x64.zip AudioBridge-arm64.zip SHA256SUMS.txt --verify-tag --notes-file notes.md --title "AudioBridge $GITHUB_REF_NAME"
+      - name: Verify release metadata without downloading the public asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Use release JSON only. Fetching the public ZIPs skews download counts.
+          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/latest"
+          $headers = @{ Accept = 'application/vnd.github+json'; Authorization = "Bearer $env:GH_TOKEN" }
+          $notes = (Get-Content -LiteralPath notes.md -Raw -Encoding utf8).Replace("`r", '').Trim()
+          for ($attempt = 1; $attempt -le 6; $attempt++) {
+            try {
+              $release = Invoke-RestMethod -Uri $uri -Headers $headers -ErrorAction Stop
+              if ($release.tag_name -cne $env:GITHUB_REF_NAME -or $release.draft -or $release.prerelease) {
+                throw 'Expected tag is not the latest stable release'
+              }
+              foreach ($item in ($env:EXPECTED_ASSETS | ConvertFrom-Json)) {
+                $assets = @($release.assets | Where-Object name -CEQ $item.name)
+                if ($assets.Count -ne 1 -or $assets[0].state -ne 'uploaded' -or
+                    $assets[0].size -ne $item.bytes -or $assets[0].digest -ine "sha256:$($item.sha256)") {
+                  throw "Release metadata mismatch for $($item.name)"
+                }
+              }
+              if ($release.body.Replace("`r", '').Trim() -cne $notes) {
+                throw 'Release body does not match the bilingual notes'
+              }
+              "Verified $env:GITHUB_REF_NAME via GitHub API · both ZIPs and SHA256SUMS.txt" >> $env:GITHUB_STEP_SUMMARY
+              break
+            } catch {
+              if ($attempt -eq 6) { throw }
+              Start-Sleep -Seconds 5
+            }
+          }

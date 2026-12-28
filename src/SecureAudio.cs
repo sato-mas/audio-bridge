@@ -79,6 +79,7 @@ sealed class SecureAudio:IDisposable {
  uint highest;
  bool seen;
  public bool Failed;
+ public int SessionCount {get;private set;}
  public bool Ready {get{return cipher!=null && (!sender || clock.ElapsedMilliseconds<expires);}}
  public SecureAudio(byte[] secret,bool send){
     if(secret==null || secret.Length!=32) throw new CryptographicException("Security key required.");
@@ -124,7 +125,9 @@ sealed class SecureAudio:IDisposable {
     if(!Same(check,msg,36,32)){Failed=true;return;}
     if(sender){
        if(!Same(hello,msg,4,16)) return;
-       if(!Same(reply,msg,4,32)){
+       bool changed=!Same(reply,msg,4,32);
+       if(changed || !Ready) SessionCount++;
+       if(changed){
           if(cipher!=null) cipher.Dispose();
           cipher=Derive(msg); reply=msg;
        }
@@ -142,10 +145,12 @@ sealed class SecureAudio:IDisposable {
     }
     udp.Send(pending,Control,from);
  }
- public void Send(UdpClient udp,byte[] pcm){
+ public void Send(UdpClient udp,byte[] pcm,AudioQuality quality=null){
     if(!sender || !Ready) throw new InvalidOperationException("Handshake required.");
     cipher.Transform(true,pcm,wire);
+    long start=quality==null?0:quality.Uptime.Elapsed.Ticks;
     udp.Send(wire,Size);
+    if(quality!=null) quality.UdpCompleted(start);
  }
  public void Receive(UdpClient udp,byte[] data,IPEndPoint from,StreamBuffer stream){
     if(data.Length==Control){ControlMessage(udp,data,from);return;}
@@ -162,7 +167,7 @@ sealed class SecureAudio:IDisposable {
     }
     if(seen && number<=highest) return;
     highest=number; seen=true;
-    stream.Push(plain);
+    stream.Push(plain,from);
  }
  public void Dispose(){
     if(cipher!=null) cipher.Dispose();
