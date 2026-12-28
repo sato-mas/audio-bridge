@@ -12,7 +12,7 @@ Windows 11 の PC で再生中の音を、同じ LAN 上の別の PC で聴け�
 
 **[最新版の AudioBridge.exe をダウンロード](https://github.com/sato-mas/audio-bridge/releases/latest/download/AudioBridge.exe)**
 
-[v1.3.0 の変更点](docs/releases/v1.3.0.md#日本語) · [はじめに](#はじめに)
+[v1.4.0 の変更点](docs/releases/v1.4.0.md#日本語) · [はじめに](#はじめに)
 
 ## 2 台の PC の音を 1 つのヘッドホンで聴く
 
@@ -67,6 +67,12 @@ GUI と CLI は同じ Windows ユーザーのキーを使います。片方で�
     .\AudioBridge.exe key status | Out-Host
 
 `send` と `receive` は `--tray` を含め登録済みキーが必要です。`check` は一時キーを使用します。
+
+## 音声共有の通知
+
+トレイ常駐・CLI ともに、送信側で起動後初めて認証に成功すると、画面右下に **Audio sharing active** と送信先が 5 秒間表示されます。Windows サインイン時の自動起動も対象です。接続中に Windows のロックを解除したときや、スリープ復帰、送信先・ポート・キーの変更後に接続したときも表示されます。無音からの再生再開や一時的な通信断では再表示されません。
+
+通知音は鳴らず、キーボードのフォーカスも移りません。通知を閉じても音声共有は続きます。共有を止めるには送信側の AudioBridge を終了してください。
 
 ## 設定画面で使う
 

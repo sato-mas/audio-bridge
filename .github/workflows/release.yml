@@ -31,11 +31,31 @@ jobs:
         run: |
           ./dist/AudioBridge.exe test | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Audio tests failed' }
+      - name: Prepare English and Japanese release notes
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -cne (Get-Content VERSION -Raw).Trim()) {
+            throw "Tag $tag does not match VERSION"
+          }
+          $path = "docs/releases/$tag.md"
+          $notes = Get-Content -LiteralPath $path -Raw -Encoding utf8 -ErrorAction Stop
+          foreach ($heading in @("What's new", "日本語")) {
+            $pattern = '(?m)^## ' + [regex]::Escape($heading) + '[ \t]*\r?\n(?<body>[\s\S]*?)(?=^## |\z)'
+            $section = [regex]::Match($notes, $pattern)
+            if ([string]::IsNullOrWhiteSpace($section.Groups['body'].Value)) {
+              throw "Missing or empty section '$heading' in $path"
+            }
+          }
+          Copy-Item -LiteralPath $path -Destination dist/notes.md
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         with:
           name: audio-bridge-windows
-          path: dist/AudioBridge.exe
+          path: |
+            dist/AudioBridge.exe
+            dist/notes.md
           if-no-files-found: error
           retention-days: 1
 
@@ -53,4 +73,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" AudioBridge.exe --verify-tag --generate-notes --title "AudioBridge $GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" AudioBridge.exe --verify-tag --notes-file notes.md --title "AudioBridge $GITHUB_REF_NAME"

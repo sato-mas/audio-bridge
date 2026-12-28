@@ -117,6 +117,7 @@ partial class Program {
              if(!probe){
                 channel.Poll(udp);
                 waitingForPeer=!channel.Ready;
+                if(!waitingForPeer) Volatile.Write(ref connectedGeneration,generation);
                 if(stream.Rotate) break;
                 if(channel.Failed) ReportAuthFailure(channel);
              }
@@ -193,11 +194,15 @@ partial class Program {
  }
  static volatile bool retrying;
  static int restartGeneration;
+ static int connectedGeneration, resumeCount;
  static void NetworkChanged(object sender,EventArgs e) {
     Interlocked.Increment(ref restartGeneration);
  }
  static void PowerChanged(object sender,PowerModeChangedEventArgs e) {
-    if(e.Mode==PowerModes.Resume) Interlocked.Increment(ref restartGeneration);
+    if(e.Mode==PowerModes.Resume) {
+       Interlocked.Increment(ref restartGeneration);
+       Interlocked.Increment(ref resumeCount);
+    }
  }
  // The audio worker owns the socket. Notifications only request a new stream.
  static void StreamAudio(Config config,UdpClient first) {
@@ -376,7 +381,10 @@ partial class Program {
           Console.WriteLine("UDP {0}. {1}",port,keys?"Press Q to quit.":"Run AudioBridge.exe quit to stop.");
           if(keys) new Thread(ReadQuitKey) { IsBackground=true }.Start();
           var watch=ThreadPool.RegisterWaitForSingleObject(stop,delegate { quit=true; },null,Timeout.Infinite,true);
-          try { StreamAudio(config,udp); }
+          try {
+             if(send) RunSenderWithNotifications(config,udp);
+             else StreamAudio(config,udp);
+          }
           finally { watch.Unregister(null); }
        }
        return 0;

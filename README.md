@@ -12,7 +12,7 @@ Listen to audio from one Windows 11 PC on another over your LAN. Playback contin
 
 **[Download the latest AudioBridge.exe](https://github.com/sato-mas/audio-bridge/releases/latest/download/AudioBridge.exe)**
 
-[What's new in v1.3.0](docs/releases/v1.3.0.md) · [Quick start](#quick-start)
+[What's new in v1.4.0](docs/releases/v1.4.0.md) · [Quick start](#quick-start)
 
 ## Two PCs, one headset
 
@@ -67,6 +67,12 @@ GUI and CLI use the same Windows user profile. Run the first two commands on one
 ```
 
 `send` and `receive` (including `--tray`) require a saved key. **Waiting for receiver** means the sender is waiting for an authenticated reply. **Authentication failed** on the receiver can indicate a different key. Check the key, UDP port and firewall on both PCs. `check` uses a temporary key on localhost.
+
+## Sharing notification
+
+In both tray and CLI mode, the sender shows **Audio sharing active** and the destination for five seconds on the first authenticated connection, including after sign-in. It appears again when you unlock Windows while connected, or when the sender connects after sleep, a destination or port change, or a key change. Silence and brief network interruptions do not trigger another popup.
+
+The popup is silent and leaves keyboard focus where it is. Closing it only dismisses the notice. To stop sharing, exit the sender.
 
 ## Settings
 

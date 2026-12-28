@@ -26,6 +26,17 @@ foreach($key in 'q','Q'){
  Assert-BridgeExit $p
  "PASS: $key without Enter"
 }
+$peer=[Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
+try {
+ $sender=Start-BridgeTest "send --host 127.0.0.1 --port $($peer.Client.LocalEndPoint.Port)"
+ try {
+    if(!$peer.Client.Poll(4000000,[Net.Sockets.SelectMode]::SelectRead)){throw 'Sender did not start'}
+    $sender.StandardInput.Write('q')
+    $sender.StandardInput.Flush()
+    Assert-BridgeExit $sender
+    'PASS: CLI sender exits while waiting for receiver'
+ } finally { if(!$sender.HasExited){$sender.Kill()} }
+} finally { $peer.Dispose() }
 $a=Start-BridgeTest 'receive --port 49179 --tray'
 $b=Start-BridgeTest 'receive --port 49180'
 for($i=0;$i -lt 50;$i++){

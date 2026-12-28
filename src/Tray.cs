@@ -78,6 +78,7 @@ partial class Program {
     using(var icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath))
     using(var menu=new ContextMenuStrip())
     using(var tray=new NotifyIcon())
+    using(var sharing=new SharingNotifications())
     using(var timer=new System.Windows.Forms.Timer()) {
        var status=menu.Items.Add("Stopped");
        status.Enabled=false;
@@ -119,6 +120,7 @@ partial class Program {
              tray.ShowBalloonTip(5000,"AudioBridge",error,ToolTipIcon.Error);
           }
           string state=TrayStatus();
+          sharing.Update(active);
           status.Text=state;
           string detail=(state=="Sending" || state=="Receiving")?state+", Encrypted":state;
           tray.Text=active==null?"AudioBridge  Stopped":title+" ("+detail+")";

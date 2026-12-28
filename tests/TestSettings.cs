@@ -6,6 +6,38 @@ using System.Net.Sockets;
 using System.Threading;
 using Microsoft.Win32;
 partial class Program {
+ static void TestSharing(string key) {
+    var state=new SharingState();
+    var sender=new Config {Sender=true,Host="192.168.1.20",ProtectedKey=BridgeKey.Protect(key)};
+    var same=new Config {Sender=true,Host="192.168.1.20",ProtectedKey=BridgeKey.Protect(key),DeviceId="other"};
+    if(state.Update(sender,false,false,false,false) || !state.Update(sender,true,false,false,false) ||
+       state.Update(sender,true,false,false,false)) throw new Exception("First authenticated connection");
+    if(state.Update(sender,false,false,false,false) || state.Update(sender,true,false,false,false) ||
+       state.Update(same,true,false,false,false)) throw new Exception("Unnecessary sharing notification");
+    if(state.Update(same,true,true,false,false) || !state.Update(same,true,false,true,false) ||
+       state.Update(same,true,false,false,false)) throw new Exception("Session unlock");
+    if(state.Update(same,false,true,false,true) || state.Update(same,true,true,false,false) ||
+       !state.Update(same,true,false,true,false) || state.Update(same,true,false,false,false))
+       throw new Exception("Resume while locked");
+    if(state.Update(same,false,false,false,true) || !state.Update(same,true,false,false,false))
+       throw new Exception("Resume before authentication");
+    if(state.Update(same,false,false,true,false) || state.Update(same,true,false,false,false))
+       throw new Exception("Unlock without a connection");
+    var host=new Config {Sender=true,Host="192.168.1.21",ProtectedKey=same.ProtectedKey};
+    var port=new Config {Sender=true,Host=host.Host,Port=5100,ProtectedKey=host.ProtectedKey};
+    var changed=new Config {Sender=true,Host=port.Host,Port=5100,ProtectedKey=BridgeKey.Protect(BridgeKey.Generate())};
+    if(!state.Update(host,true,false,false,false) || !state.Update(port,true,false,false,false) ||
+       state.Update(changed,false,false,false,false) || !state.Update(changed,true,false,false,false))
+       throw new Exception("Destination or key change");
+    if(state.Update(new Config(),true,false,true,true) || !state.Update(sender,true,false,false,false))
+       throw new Exception("Receiver / Sender switch");
+    using(var popup=new SharingPopup(sender.Host+":5000"))
+    using(var bmp=new Bitmap(popup.Width,popup.Height)) {
+       popup.DrawToBitmap(bmp,new Rectangle(Point.Empty,bmp.Size));
+       bmp.Save(Path.Combine("artifacts","sharing.png"));
+    }
+    Console.WriteLine("PASS: sharing notifications, authenticated changes, resume, unlock and suppression");
+ }
  static void TestSenderStatus() {
     active=new Config {Sender=true};
     using(var rx=new UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,0)))
@@ -84,6 +116,7 @@ partial class Program {
     Application.EnableVisualStyles();
     TestSenderStatus();
     string key=BridgeKey.Generate();
+    TestSharing(key);
     Config c=new Config {Port=49189,ProtectedKey=BridgeKey.Protect(key)};
     c.SaveKeyOnly();
     if(Convert.ToBase64String(BridgeKey.Read(Config.Load().ProtectedKey))!=key) throw new Exception("DPAPI");
