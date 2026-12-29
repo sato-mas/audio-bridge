@@ -11,6 +11,7 @@ using Microsoft.Win32;
 
 public class Config {
  public bool Sender;
+ public bool AutoBuffer=true;
  public int Port=5000, BufferMs=20;
  public string Host,DeviceId,ProtectedKey;
  const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -45,12 +46,15 @@ public class Config {
     var fields=json.DeserializeObject(text) as System.Collections.Generic.Dictionary<string,object>;
     if(fields==null || !fields.ContainsKey("Sender") || !(fields["Sender"] is bool)
        || !fields.ContainsKey("Port") || !(fields["Port"] is int)
-       || !fields.ContainsKey("BufferMs") || !(fields["BufferMs"] is int))
+       || !fields.ContainsKey("BufferMs") || !(fields["BufferMs"] is int)
+       || (fields.ContainsKey("AutoBuffer") && !(fields["AutoBuffer"] is bool)))
        throw new ArgumentException();
     foreach(string name in new[]{"Host","DeviceId","ProtectedKey"})
        if(fields.ContainsKey(name) && fields[name]!=null && !(fields[name] is string))
           throw new ArgumentException();
     var c=json.ConvertToType<Config>(fields);
+    // Pre-1.6 settings always used the saved fixed buffer.
+    if(!fields.ContainsKey("AutoBuffer")) c.AutoBuffer=false;
     c.Validate();
     return c;
  }
@@ -185,8 +189,9 @@ partial class Program {
     readonly TextBox destination=new TextBox();
     readonly NumericUpDown port=new NumericUpDown {Minimum=1,Maximum=65535};
     readonly NumericUpDown buffer=new NumericUpDown {Minimum=5,Maximum=500};
+    readonly CheckBox autoBuffer=new CheckBox {Text="Auto",AccessibleName="Automatic receive buffer"};
     readonly CheckBox startup=new CheckBox {Text="Start with Windows"};
-    readonly Label appName=new Label {Text="AudioBridge v"+typeof(Program).Assembly.GetName().Version.ToString(3),TextAlign=ContentAlignment.MiddleLeft};
+    readonly Label appName=new Label {Text="AudioBridge "+BuildInfo.Version,TextAlign=ContentAlignment.MiddleLeft};
     readonly System.Collections.Generic.List<string> ids=new System.Collections.Generic.List<string>();
     T Put<T>(T control,int x,int y,int w,int h) where T:Control {
        control.SetBounds(x,y,w,h); Controls.Add(control); return control;
@@ -241,11 +246,19 @@ partial class Program {
        y+=46;
        var caption=Caption("Buffer (ms)",y);
        Put(buffer,156,y+4,114,28); buffer.Value=c.BufferMs;
-       const string advice="Suggested starting buffer size:\nWired LAN: 10 ms\nWi-Fi on either PC: 40 ms\n\nIncrease the buffer if audio drops out.";
+       Put(autoBuffer,290,y,100,28); autoBuffer.Checked=c.AutoBuffer;
+       tips.SetToolTip(autoBuffer,"Automatically adjust the receive buffer from 10 to 80 ms.\nTurn off Auto to use your manual value.");
+       const string advice="Suggested starting buffer size:\nWired LAN: 10 ms\nWi-Fi on either PC: 40-60 ms\n\nIncrease the buffer if audio drops out.";
        tips.SetToolTip(buffer,advice); tips.SetToolTip(caption,advice);
-       sender.CheckedChanged+=delegate { destination.Enabled=sender.Checked; buffer.Enabled=!sender.Checked; };
+       EventHandler updateMode=delegate {
+          destination.Enabled=sender.Checked;
+          autoBuffer.Enabled=!sender.Checked;
+          buffer.Enabled=!sender.Checked && !autoBuffer.Checked;
+       };
+       sender.CheckedChanged+=updateMode;
+       autoBuffer.CheckedChanged+=updateMode;
        sender.Checked=c.Sender; receiver.Checked=!c.Sender;
-       destination.Enabled=c.Sender; buffer.Enabled=!c.Sender;
+       updateMode(null,EventArgs.Empty);
        y+=66;
        Caption("Security Key",y);
        Put(securityKey,156,y+4,222,28);
@@ -292,7 +305,7 @@ partial class Program {
     bool Commit() {
        try {
           var next=new Config {Sender=sender.Checked,Host=destination.Text.Trim(),Port=(int)port.Value,
-                               DeviceId=ids[device.SelectedIndex],BufferMs=(int)buffer.Value,ProtectedKey=BridgeKey.Protect(securityKey.Text)};
+                               DeviceId=ids[device.SelectedIndex],BufferMs=(int)buffer.Value,AutoBuffer=autoBuffer.Checked,ProtectedKey=BridgeKey.Protect(securityKey.Text)};
           next.Validate();
           ApplyConfig(next,startup.Checked);
           return true;

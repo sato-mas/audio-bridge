@@ -47,6 +47,7 @@ jobs:
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
+          if ($tag -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Only stable tags may publish a release' }
           if ($tag -cne (Get-Content VERSION -Raw).Trim()) {
             throw "Tag $tag does not match VERSION"
           }

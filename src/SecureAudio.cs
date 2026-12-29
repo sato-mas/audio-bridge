@@ -81,7 +81,9 @@ sealed class SecureAudio:IDisposable {
  public bool Failed;
  public int SessionCount {get;private set;}
  public bool Ready {get{return cipher!=null && (!sender || clock.ElapsedMilliseconds<expires);}}
- public SecureAudio(byte[] secret,bool send){
+ readonly AudioQuality diagnostics;
+ public SecureAudio(byte[] secret,bool send,AudioQuality diagnostics=null){
+    this.diagnostics=diagnostics;
     if(secret==null || secret.Length!=32) throw new CryptographicException("Security key required.");
     mac=new HMACSHA256(secret);
     sender=send;
@@ -122,7 +124,10 @@ sealed class SecureAudio:IDisposable {
     if(msg.Length!=Control || msg[0]!=65 || msg[1]!=66 || msg[2]!=50 || msg[3]!=(sender?2:1)) return;
     byte[] check=(byte[])msg.Clone();
     Sign(check,msg[3]);
-    if(!Same(check,msg,36,32)){Failed=true;return;}
+    if(!Same(check,msg,36,32)){
+       if(diagnostics!=null) System.Threading.Interlocked.Increment(ref diagnostics.ControlAuthFailures);
+       Failed=true;return;
+    }
     if(sender){
        if(!Same(hello,msg,4,16)) return;
        bool changed=!Same(reply,msg,4,32);
@@ -160,7 +165,10 @@ sealed class SecureAudio:IDisposable {
     Buffer.BlockCopy(data,0,plain,0,H);
     uint number=BitConverter.ToUInt32(data,8);
     if(cipher==null || !cipher.Transform(false,plain,data)){
-       if(candidate==null || !candidate.Transform(false,plain,data)){Failed=true;return;}
+       if(candidate==null || !candidate.Transform(false,plain,data)){
+          if(diagnostics!=null) System.Threading.Interlocked.Increment(ref diagnostics.AudioAuthFailures);
+          Failed=true;return;
+       }
        if(cipher!=null) cipher.Dispose();
        cipher=candidate; candidate=null; reply=pending; pending=null;
        seen=false;

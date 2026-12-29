@@ -17,14 +17,21 @@ function Assert-BridgeExit($p){
  if(!$p.WaitForExit(4500)){throw "Timeout: $($p.Id)"}
  if($p.ExitCode){throw $p.StandardError.ReadToEnd()}
 }
-foreach($key in 'q','Q'){
- $p=Start-BridgeTest 'receive --port 49179'
+foreach($buffer in '','--buffer-ms auto','--buffer-ms 20'){
+ $key=if($buffer){'Q'}else{'q'}
+ $arguments="receive --port 49179 $buffer --stats"
+ $p=Start-BridgeTest $arguments
  $line=$p.StandardOutput.ReadLine()
  if($line -notmatch 'Press Q'){throw "Unexpected: $line"}
+ $read=$p.StandardOutput.ReadToEndAsync()
+ Start-Sleep -Milliseconds 1600
  $p.StandardInput.Write("x$key")
  $p.StandardInput.Flush()
  Assert-BridgeExit $p
- "PASS: $key without Enter"
+ if($read.Result -notmatch 'RX packets=' -or ($read.Result -match 'auto=20ms') -ne ($buffer -ne '--buffer-ms 20')){
+   throw "Unexpected receiver mode for $arguments"
+ }
+ "PASS: $arguments, $key without Enter"
 }
 $peer=[Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
 try {

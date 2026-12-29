@@ -172,7 +172,9 @@ try {
     $version='Unknown'
     try {
         $info=$target.MainModule.FileVersionInfo
-        if ($info.FileVersion) {
+        if ($info.ProductVersion -cmatch '^\d+\.\d+\.\d+-(dev|rc)\.\d+$') {
+            $version='v'+$info.ProductVersion
+        } elseif ($info.FileVersion) {
             $version='v{0}.{1}.{2}' -f $info.FileMajorPart,$info.FileMinorPart,$info.FileBuildPart
             if ($info.FilePrivatePart) { $version+=".$($info.FilePrivatePart)" }
         }

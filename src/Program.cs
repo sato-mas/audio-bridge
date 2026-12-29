@@ -69,7 +69,7 @@ partial class Program {
     stream.Send(udp,data,length);
     if(stream.Packets!=before) Interlocked.Exchange(ref lastPacket,Stopwatch.GetTimestamp());
  }
- static void Run(bool send, UdpClient udp, bool probe, int generation=0,byte[] secret=null) {
+ static void Run(bool send, UdpClient udp, bool probe, int generation=0,byte[] secret=null,bool autoBuffer=false) {
     bool fineTimer=timeBeginPeriod(1)==0;
     IntPtr mmcss=IntPtr.Zero;
     try {
@@ -81,8 +81,8 @@ partial class Program {
           if(quality!=null) quality.Mmcss=state;
           if(showStats) Console.WriteLine((send?"Sender":"Receiver")+" MMCSS: "+state);
        }
-       using(var channel=probe?null:new SecureAudio(secret,send))
-          RunAudio(send,udp,probe,generation,channel);
+       using(var channel=probe?null:new SecureAudio(secret,send,quality))
+          RunAudio(send,udp,probe,generation,channel,autoBuffer);
     }
     finally {
        if(mmcss!=IntPtr.Zero) AvRevertMmThreadCharacteristics(mmcss);
@@ -90,7 +90,7 @@ partial class Program {
        if(fineTimer) timeEndPeriod(1);
     }
  }
- static void RunAudio(bool send,UdpClient udp,bool probe,int generation,SecureAudio channel) {
+ static void RunAudio(bool send,UdpClient udp,bool probe,int generation,SecureAudio channel,bool autoBuffer) {
     Device dev=Select();
     string current=Id(dev);
     Client c=null; object service=null, sessionControl=null;
@@ -103,7 +103,7 @@ partial class Program {
        iid=(send?typeof(Capture):typeof(Render)).GUID;
        c.Service(ref iid,out service);
        byte[] data=new byte[capacity*4];
-       StreamBuffer stream=new StreamBuffer(delay,channel) { Quality=quality };
+       StreamBuffer stream=new StreamBuffer(delay,channel,autoBuffer) { Quality=quality };
        int senderSession=0;
        IPEndPoint peer=new IPEndPoint(IPAddress.Any,0);
        if(!send) {
@@ -251,7 +251,7 @@ partial class Program {
                 first=null;
                 if(config.Sender) udp.Connect(config.Host,config.Port);
                 devices=(Devices)new Enumerator();
-                try { Run(config.Sender,udp,false,generation,secret); }
+                try { Run(config.Sender,udp,false,generation,secret,!config.Sender && config.AutoBuffer); }
                 finally { Marshal.ReleaseComObject(devices); devices=null; }
              }
              retrying=true;
@@ -346,6 +346,7 @@ partial class Program {
        if(args.Length==0) { RunTray(null); return 0; }
        bool attached=!gui && AttachCli();
        if(args.Length==1 && args[0]=="quit") return RequestQuit();
+       if(args.Length==1 && args[0]=="--version") { Console.WriteLine("AudioBridge "+BuildInfo.Version); return 0; }
        if(args[0]=="--license") {
           using(var reader=new System.IO.StreamReader(typeof(Program).Assembly.GetManifestResourceStream("AudioBridge.LICENSE")))
              Console.Write(reader.ReadToEnd());
@@ -373,10 +374,11 @@ partial class Program {
 
        bool send=cmd=="send";
        if(!send && cmd!="receive") {
-          Console.WriteLine("AudioBridge key generate|set|copy|status | --license | uninstall | quit | devices | check | probe | test | send --host IP [--port 5000] [--device ID] [--stats | --tray] | receive [--port 5000] [--buffer-ms 20] [--device ID] [--stats | --tray]");
+          Console.WriteLine("AudioBridge key generate|set|copy|status | --license | --version | uninstall | quit | devices | check | probe | test | send --host IP [--port 5000] [--device ID] [--stats | --tray] | receive [--port 5000] [--buffer-ms 5-500|auto] [--device ID] [--stats | --tray]");
+          Console.WriteLine("Receiver buffer defaults to auto. Use --buffer-ms 20 for a fixed 20 ms buffer.");
           return cmd=="help"||cmd=="--help"?0:1;
        }
-       bool tray=false;
+       bool tray=false,autoBuffer=!send;
        int port=5000; string host=null;
        for(int i=1;i<args.Length;i++) {
           if(args[i]=="--tray") { tray=true; continue; }
@@ -386,16 +388,20 @@ partial class Program {
           if(args[i]=="--port") port=int.Parse(v);
           else if(args[i]=="--device") id=v;
           else if(send && args[i]=="--host") host=v;
-          else if(!send && args[i]=="--buffer-ms") delay=int.Parse(v);
+          else if(!send && args[i]=="--buffer-ms") {
+             autoBuffer=string.Equals(v,"auto",StringComparison.OrdinalIgnoreCase);
+             if(!autoBuffer && !int.TryParse(v,out delay)) throw new ArgumentException("Use --buffer-ms auto or 5-500.");
+          }
           else throw new ArgumentException("Unknown option: "+args[i]);
           i++;
        }
        if(port<1||port>65535||delay<5||delay>500||(send && string.IsNullOrWhiteSpace(host))) throw new ArgumentException("Check host, port (1-65535), buffer (5-500 ms)");
        if(tray && showStats) throw new ArgumentException("--stats requires console mode. Remove --tray or --stats.");
 
-       var config=new Config {Sender=send,Host=host,Port=port,DeviceId=id,BufferMs=delay};
+       var config=new Config {Sender=send,Host=host,Port=port,DeviceId=id,BufferMs=delay,AutoBuffer=autoBuffer};
        config.Validate();
        var saved=Config.Load();
+       if(autoBuffer && saved!=null) config.BufferMs=saved.BufferMs;
        config.ProtectedKey=saved==null?null:saved.ProtectedKey;
        if(BridgeKey.Read(config.ProtectedKey)==null) throw new InvalidOperationException(BridgeKey.Missing);
        if(tray) {
@@ -427,11 +433,46 @@ partial class Program {
  }
 }
 
+// Receiver only. Count distinct playback shortages after packets resume, never idle time.
+sealed class AdaptiveBuffer {
+ public const int Initial=20,Minimum=10,Maximum=80;
+ const int Growth=10,Reduction=5;
+ const int Window=30000,Cooldown=10000,Stable=120000,StableAfterGrowth=300000;
+ bool hasGrown;
+ public int Target { get; private set; }
+ public AdaptiveBuffer() { Target=Initial; }
+ long stableSince=-1,firstShortage=-1,nextIncrease;
+ public void Observe(long now,bool newSession,bool paused,bool shortage,bool stable) {
+    if(newSession || paused) {
+       if(newSession) { Target=Initial; nextIncrease=0; hasGrown=false; }
+       firstShortage=stableSince=-1;
+       return;
+    }
+    if(shortage) {
+       stableSince=-1;
+       if(now<nextIncrease) return;
+       if(firstShortage<0 || now-firstShortage>Window) { firstShortage=now; return; }
+       Target=Math.Min(Maximum,Target+Growth);
+       hasGrown=true;
+       firstShortage=-1;
+       nextIncrease=now+Cooldown;
+    } else if(!stable) stableSince=-1;
+    else if(stableSince<0) stableSince=now;
+    else if(now-stableSince>=(hasGrown?StableAfterGrowth:Stable)) {
+       Target=Math.Max(Minimum,Target-Reduction);
+       stableSince=now;
+    }
+ }
+}
+
 class StreamBuffer {
  const int P=Program.Packet,H=Program.Header;
  readonly byte[] packet=new byte[P+H];
  readonly byte[] ring;
- readonly int target;
+ int target;
+ readonly AdaptiveBuffer adaptive;
+ readonly Stopwatch adjustmentTime;
+ bool shortage;
  public int Packets;
  public AudioQuality Quality;
  int used,head,count,seq,session,expected;
@@ -439,10 +480,15 @@ class StreamBuffer {
  readonly Stopwatch age=new Stopwatch();
  readonly SecureAudio channel;
  public bool Rotate {get{return seq>=int.MaxValue-65536;}}
- public StreamBuffer(int ms,SecureAudio transport=null) {
+ public StreamBuffer(int ms,SecureAudio transport=null,bool autoBuffer=false) {
     channel=transport;
+    if(autoBuffer) {
+       adaptive=new AdaptiveBuffer();
+       adjustmentTime=Stopwatch.StartNew();
+       ms=adaptive.Target;
+    }
     target=ms*192;
-    ring=new byte[target+19200];
+    ring=new byte[(autoBuffer?AdaptiveBuffer.Maximum:ms)*192+19200];
     packet[0]=65; packet[1]=66; packet[2]=50; packet[3]=0;
     BitConverter.GetBytes(Guid.NewGuid().GetHashCode()).CopyTo(packet,4);
  }
@@ -474,14 +520,25 @@ class StreamBuffer {
  }
  void Skip(int n){ head=(head+n)%ring.Length; count-=n; }
  public void Push(byte[] data,IPEndPoint peer=null) {
+    PushAt(data,peer,adaptive==null?0:adjustmentTime.ElapsedMilliseconds);
+ }
+ void PushAt(byte[] data,IPEndPoint peer,long now) {
     if(data.Length!=P+H || BitConverter.ToInt32(data,0)!=0x324241) return;
     int s=BitConverter.ToInt32(data,4), number=BitConverter.ToInt32(data,8);
     int gap=unchecked(number-expected);
     bool newSession=!initialized || session!=s;
     bool reset=newSession || age.ElapsedMilliseconds>250 || gap>10;
+    if(adaptive!=null && (newSession || gap>=0)) {
+       adaptive.Observe(now,newSession,age.ElapsedMilliseconds>=250,
+                        shortage,playing && gap==0 && !reset);
+       shortage=false;
+       target=adaptive.Target*192;
+    }
     if(Quality!=null && (newSession || gap>=0)) {
        if(newSession) Quality.NewSession(peer);
        Quality.Incoming(newSession?0:gap,age.Elapsed.TotalMilliseconds,reset);
+       // Attribute the shortage that triggered growth to the previous target.
+       if(adaptive!=null) Quality.AutoTarget=adaptive.Target;
     }
     if(reset) {
        initialized=true; session=s; count=head=0; playing=false; ResetClock();
@@ -492,8 +549,10 @@ class StreamBuffer {
     Packets++; age.Restart();
     expected=unchecked(number+1);
     Append(data);
-    if(count>target+5760) {
-       while(count>target+5760) Skip(P);
+    // Lowering the target must never discard queued audio. Retain a separate overflow limit.
+    int limit=(adaptive==null?target:AdaptiveBuffer.Maximum*192)+5760;
+    if(count>limit) {
+       while(count>limit) Skip(P);
        ResetClock();
     }
  }
@@ -519,7 +578,7 @@ class StreamBuffer {
  double phase,filteredMs,integral,ppm;
  int history;
  public string Stats {
-    get { return string.Format(" buffer={0:F1}ms correction={1:+0;-0;0}ppm",count/192.0,ppm); }
+    get { return (adaptive==null?"":" auto="+adaptive.Target+"ms")+string.Format(" buffer={0:F1}ms correction={1:+0;-0;0}ppm",count/192.0,ppm); }
  }
  void ResetClock() {
     phase=filteredMs=integral=ppm=0;
@@ -583,6 +642,7 @@ class StreamBuffer {
     phase=cursor-consumed;
     if(Quality!=null) Quality.Render(count,ppm,(length-written)/4,false);
     if(written<length || phase>=1) {
+       if(adaptive!=null && written<length) shortage=true;
        Array.Clear(dst,written,length-written);
        playing=false;
        ResetClock();
@@ -661,7 +721,71 @@ class StreamBuffer {
     }
     Console.WriteLine("PASS: stereo interpolation, wraparound, underrun reset");
  }
+ static void TestAutoBuffer() {
+    var auto=new AdaptiveBuffer();
+    auto.Observe(0,true,false,false,false);
+    auto.Observe(1,false,false,true,false);
+    auto.Observe(30002,false,false,true,false);
+    if(auto.Target!=20) throw new Exception("Single shortages triggered growth");
+    auto.Observe(30003,false,true,true,false);
+    auto.Observe(30004,false,false,true,false);
+    if(auto.Target!=20) throw new Exception("Pause triggered growth");
+    auto.Observe(60004,false,false,true,false);
+    auto.Observe(61000,false,false,true,false);
+    auto.Observe(70003,false,false,true,false);
+    if(auto.Target!=30) throw new Exception("Auto growth or cooldown");
+    for(int i=0;i<15;i++) {
+       auto.Observe(70004+i*12000,false,false,true,false);
+       auto.Observe(71004+i*12000,false,false,true,false);
+       if(i==0 && auto.Target!=40) throw new Exception("Cooldown must end after 10 seconds");
+    }
+    if(auto.Target!=80) throw new Exception("Auto maximum");
+    auto.Observe(250000,false,true,true,false);
+    auto.Observe(260000,false,false,false,true);
+    auto.Observe(559999,false,false,false,true);
+    if(auto.Target!=80) throw new Exception("Premature shrink");
+    auto.Observe(560000,false,false,false,true);
+    if(auto.Target!=75) throw new Exception("Stable shrink");
+    auto.Observe(859999,false,false,false,true);
+    if(auto.Target!=75) throw new Exception("Repeated shrink must also wait 300 seconds");
+    for(int i=1;i<=15;i++) auto.Observe(560000+i*300000,false,false,false,true);
+    if(auto.Target!=10) throw new Exception("Auto minimum");
+    auto.Observe(5100000,true,false,false,false);
+    if(auto.Target!=20) throw new Exception("Auto session reset");
+    auto.Observe(5100001,false,false,false,true);
+    auto.Observe(5220000,false,false,false,true);
+    if(auto.Target!=20) throw new Exception("Premature initial shrink");
+    auto.Observe(5220001,false,false,false,true);
+    if(auto.Target!=15) throw new Exception("New session must restore 120 second shrink");
+
+    // Drive the real PCM path without tray statistics, as in console mode.
+    var b=new StreamBuffer(500,null,true);
+    byte[] data=(byte[])b.packet.Clone(),outPcm=new byte[1920];
+    int seq=0;
+    for(int i=0;i<2;i++) {
+       while(b.count<4*P) { BitConverter.GetBytes(seq++).CopyTo(data,8); b.Push(data); }
+       for(int j=0;j<4;j++) b.Read(outPcm,outPcm.Length);
+       BitConverter.GetBytes(seq++).CopyTo(data,8); b.Push(data);
+       if(b.target!=(i==0?20:30)*192) throw new Exception("Auto refill threshold");
+    }
+    // Simulate 245 seconds of continuous playback across two target reductions.
+    b=new StreamBuffer(37,null,true) { Quality=new AudioQuality() };
+    seq=0;
+    for(int tick=0;tick<24500;tick++) {
+       while(seq<4+2*tick) {
+          int before=b.count;
+          BitConverter.GetBytes(seq++).CopyTo(data,8); b.PushAt(data,null,tick*10L);
+          if(b.count!=before+P) throw new Exception("Auto shrink lost audio");
+       }
+       b.Read(outPcm,outPcm.Length);
+       if(!b.playing || Math.Abs(b.ppm)>500) throw new Exception("Auto interrupted stable playback");
+    }
+    if(b.Quality.AutoTarget!=10 || b.Quality.Underruns!=0 || b.Quality.AutoHistory.Decreases!=2)
+       throw new Exception("Auto playback target");
+    Console.WriteLine("PASS: Auto buffer growth, cooldown, pause, shrink, bounds, session reset and PCM refill");
+ }
  public static void Test() {
+    TestAutoBuffer();
     TestInterpolation();
     foreach(int ms in new[]{5,10,20}) foreach(int d in new[]{-300,300}) TestPcmDrift(ms,d);
     foreach(int drift in new[]{-300,-100,0,100,300}) TestDrift(drift);
@@ -671,15 +795,17 @@ class StreamBuffer {
        tx.Connect((IPEndPoint)rx.Client.LocalEndPoint);
        IPEndPoint ep=null;
        byte[] secret=BridgeKey.RandomBytes(32);
+       var authStats=new AudioQuality();
        using(var sender=new SecureAudio(secret,true))
-       using(var receiver=new SecureAudio(secret,false))
-       using(var wrong=new SecureAudio(BridgeKey.RandomBytes(32),false)){
+       using(var receiver=new SecureAudio(secret,false,authStats))
+       using(var wrong=new SecureAudio(BridgeKey.RandomBytes(32),false,authStats)){
        StreamBuffer b=new StreamBuffer(20,sender);
        tx.Client.ReceiveTimeout=2000;
        sender.Poll(tx);
        var hello=rx.Receive(ref ep);
        wrong.Receive(rx,hello,ep,b);
        if(!wrong.Failed) throw new Exception("Wrong key accepted");
+       if(authStats.ControlAuthFailures!=1 || authStats.AudioAuthFailures!=0) throw new Exception("Control failure count");
        receiver.Receive(rx,hello,ep,b);
        var answer=tx.Receive(ref ep);
        sender.ControlMessage(tx,answer,ep);
@@ -707,6 +833,7 @@ class StreamBuffer {
                 int before=b.Packets;
                 receiver.Receive(rx,p,ep,b); receiver.Receive(rx,p,ep,b);
                 if(b.Packets!=before+1) throw new Exception("Replay check failed");
+                if(authStats.ControlAuthFailures!=1 || authStats.AudioAuthFailures!=1) throw new Exception("Audio failure count");
              }
              else Array.Clear(src,P,P);
           }

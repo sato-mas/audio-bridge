@@ -11,6 +11,32 @@ using System.Windows.Forms;
 sealed class AudioQuality {
  public long Total,Missing;
  public volatile int Underruns,SocketErrors,Sessions;
+ long lastUnderrun=-1,pendingSince;
+ public long ControlAuthFailures,AudioAuthFailures;
+ // Publish all target statistics together, allocating only on changes.
+ public sealed class BufferHistory {
+    public readonly int Target,Min,Max,Increases,Decreases;
+    public readonly long ChangedAt=-1;
+    public readonly int UnderrunsAtChange;
+    public BufferHistory() { Target=Min=Max=AdaptiveBuffer.Initial; }
+    public BufferHistory(BufferHistory previous,int target,long now,int underruns) {
+       ChangedAt=now;
+       UnderrunsAtChange=underruns;
+       Target=target;
+       Min=Math.Min(previous.Min,target);
+       Max=Math.Max(previous.Max,target);
+       Increases=previous.Increases+(target>previous.Target?1:0);
+       Decreases=previous.Decreases+(target<previous.Target?1:0);
+    }
+ }
+ public volatile BufferHistory AutoHistory=new BufferHistory();
+ public int AutoTarget {
+    get { return AutoHistory.Target; }
+    set {
+       var previous=AutoHistory;
+       if(value!=previous.Target) AutoHistory=new BufferHistory(previous,value,Uptime.Elapsed.Ticks,Underruns);
+    }
+ }
  public volatile string Mmcss="Inactive";
  public volatile IPEndPoint Peer;
  public double Jitter=-1;
@@ -55,6 +81,8 @@ sealed class AudioQuality {
     get { return TimeSpan.FromTicks(Math.Max(0,Uptime.Elapsed.Ticks-Interlocked.Read(ref sessionStart))); }
  }
  public void ClearStream() {
+    AutoHistory=new BufferHistory();
+    Interlocked.Exchange(ref lastUnderrun,-1);
     Peer=null; Jitter=-1;
     lastCapture=lastLoop=-1;
     captureGap.Clear(); loopInterval.Clear(); udpTime.Clear();
@@ -73,7 +101,10 @@ sealed class AudioQuality {
  // Hold silence until the next packet distinguishes starvation from a stopped source.
  void ConfirmSilence() {
     if(pendingFrames==0) return;
-    if(!starved) Underruns++;
+    if(!starved) {
+       Interlocked.Exchange(ref lastUnderrun,pendingSince);
+       Underruns++;
+    }
     starved=true;
     Interlocked.Add(ref SilentFrames,pendingFrames);
     pendingFrames=0;
@@ -85,7 +116,10 @@ sealed class AudioQuality {
        return;
     }
     started=true;
-    if(silentFrames>0) pendingFrames+=silentFrames;
+    if(silentFrames>0) {
+       if(pendingFrames==0 && !starved) pendingSince=Uptime.Elapsed.Ticks;
+       pendingFrames+=silentFrames;
+    }
     else { ConfirmSilence(); starved=false; }
     double ms=remaining/192.0;
     if(samples++==0) min=max=ms;
@@ -118,9 +152,25 @@ sealed class AudioQuality {
     udpTime.Add(now,(now-start)/(double)TimeSpan.TicksPerMillisecond);
  }
  static string Duration(double ms) { return ms<0?"\u2014":ms.ToString("F2")+" ms"; }
- public string AudioDetails(bool send) {
+ internal static string Ago(long now,long when) {
+    if(when<0) return "\u2014";
+    var elapsed=TimeSpan.FromTicks(Math.Max(0,now-when));
+    return (elapsed.Days>0?elapsed.Days+"d ":"")+elapsed.ToString(@"hh\:mm\:ss")+" ago";
+ }
+ public string AudioDetails(bool send,BufferHistory history=null) {
     long now=Uptime.Elapsed.Ticks;
     var details=new StringBuilder();
+    if(!send) details.AppendLine("Last underrun: "+Ago(now,Interlocked.Read(ref lastUnderrun)));
+    if(!send && history!=null) {
+       details.AppendFormat("Auto buffer min / max: {0} / {1} ms",history.Min,history.Max).AppendLine();
+       details.AppendLine("Auto increases: "+history.Increases);
+       details.AppendLine("Auto decreases: "+history.Decreases);
+       details.AppendLine("Last buffer change: "+Ago(now,history.ChangedAt));
+       details.AppendLine("Underruns since buffer change: "+(history.ChangedAt<0?"\u2014":
+          Math.Max(0,Underruns-history.UnderrunsAtChange).ToString()));
+    }
+    details.AppendLine("Control auth failures: "+Interlocked.Read(ref ControlAuthFailures));
+    if(!send) details.AppendLine("Audio auth failures: "+Interlocked.Read(ref AudioAuthFailures));
     if(send) details.AppendLine("Max capture gap: "+Duration(captureGap.Read(now)));
     return details
        .AppendLine("Max loop interval: "+Duration(loopInterval.Read(now)))
@@ -132,6 +182,8 @@ sealed class AudioQuality {
     ClearStream();
     Interlocked.Exchange(ref Total,0);
     Interlocked.Exchange(ref Missing,0);
+    Interlocked.Exchange(ref ControlAuthFailures,0);
+    Interlocked.Exchange(ref AudioAuthFailures,0);
     Interlocked.Exchange(ref SilentFrames,0);
     Underruns=SocketErrors=0;
     for(int i=0;i<initialGc.Length;i++) initialGc[i]=GC.CollectionCount(i);
@@ -182,7 +234,8 @@ partial class Program {
  sealed class StatisticsPopup:BridgePopup {
     readonly System.Windows.Forms.Timer refresh=new System.Windows.Forms.Timer {Interval=1000};
     readonly ToolTip tips=new ToolTip();
-    readonly string version="AudioBridge v"+typeof(Program).Assembly.GetName().Version.ToString(3);
+    readonly string version="AudioBridge "+BuildInfo.Version;
+    string configuredBuffer;
     readonly List<KeyValuePair<string,string>> lines=new List<KeyValuePair<string,string>>();
     readonly Config config=active;
     readonly CopyButton copy;
@@ -236,6 +289,8 @@ partial class Program {
        mmcss=q.Mmcss;
        var peer=q.Peer;
        bool send=config.Sender;
+       var history=!send && config.AutoBuffer?q.AutoHistory:null;
+       configuredBuffer=history!=null?"Auto ("+history.Target+" ms)":config.BufferMs+" ms";
        endpoint=send?"To "+(peer==null?config.Host+":"+config.Port:peer.ToString()):
           (peer==null?"Listening on UDP "+config.Port:"Last sender  "+peer);
        long total=Interlocked.Read(ref q.Total), missing=Interlocked.Read(ref q.Missing);
@@ -248,7 +303,7 @@ partial class Program {
        Add("Audio data",(q.Rate*(Packet+Header+16)*8/1000000).ToString("F3")+" Mbps");
        Add(send?"Packets sent":"Packets received",total.ToString());
        double gap=q.MaxGap;
-       audioDetails=q.AudioDetails(send);
+       audioDetails=q.AudioDetails(send,history);
        if(send) {
           Add("Max send gap",gap<0 || status!="Sending"?"\u2014":gap.ToString("F2")+" ms");
           Add("Socket errors",q.SocketErrors.ToString());
@@ -271,7 +326,7 @@ partial class Program {
     public string Diagnostics() {
        var text=new StringBuilder(version);
        text.AppendLine().AppendLine("Status: "+status);
-       if(Receiver) text.AppendLine("Configured buffer: "+config.BufferMs+" ms");
+       if(Receiver) text.AppendLine("Configured buffer: "+configuredBuffer);
        text.AppendLine("Windows build: "+Microsoft.Win32.Registry.GetValue(
           @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion","CurrentBuildNumber","unknown"));
        text.AppendLine("Architecture: "+Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE"));
@@ -288,7 +343,7 @@ partial class Program {
        TextRenderer.DrawText(g,status,heading,new Rectangle(left,Px(32),w,Px(25)),ForeColor,flags);
        TextRenderer.DrawText(g,endpoint,Font,new Rectangle(left,Px(57),w,Px(22)),detail,flags);
        int extra=Receiver?BufferRowHeight:0;
-       if(Receiver) TextRenderer.DrawText(g,"Configured buffer  "+config.BufferMs+" ms",Font,
+       if(Receiver) TextRenderer.DrawText(g,"Configured buffer  "+configuredBuffer,Font,
           new Rectangle(left,Px(79),w,Px(BufferRowHeight)),detail,flags);
        using(var pen=new Pen(border)) {
           g.DrawLine(pen,left,Px(88+extra),Width-left,Px(88+extra));

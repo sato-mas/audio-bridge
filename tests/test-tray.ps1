@@ -45,6 +45,7 @@ $null=$proc.Handle
 $udp=[Net.Sockets.UdpClient]::new()
 try {
  Wait-TrayText 'UDP 49184 (Waiting for audio)'
+ Wait-TrayText 'Left click opened statistics without tray menu or taskbar button'
  $udp.Connect('127.0.0.1',49184)
  $packet=[byte[]]::new(972)
  $null=$udp.Send($packet,$packet.Length)

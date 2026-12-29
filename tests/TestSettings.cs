@@ -30,16 +30,31 @@ partial class Program {
     q.Render(960,-40,48,false);
     q.Render(0,0,480,true);
     if(q.Underruns!=0 || q.SilentFrames!=0) throw new Exception("Premature silence count");
+    if(!q.AudioDetails(false,q.AutoHistory).Contains("Last underrun: \u2014") ||
+       !q.AudioDetails(false,q.AutoHistory).Contains("Last buffer change: \u2014") ||
+       !q.AudioDetails(false,q.AutoHistory).Contains("Underruns since buffer change: \u2014") ||
+       AudioQuality.Ago(TimeSpan.FromSeconds(86622).Ticks,0)!="1d 00:03:42 ago")
+       throw new Exception("Initial diagnostic times");
     q.Incoming(0,249,false);
     q.PublishPlayback();
     var p=q.Playback;
     if(p.Mean!=5 || p.Min!=0 || p.Max!=10 || p.Correction!=20 || q.SilentFrames!=528 || q.Underruns!=1)
        throw new Exception("Playback totals");
+    q.AutoTarget=25;
+    if(!q.AudioDetails(false,q.AutoHistory).Contains("Underruns since buffer change: 0"))
+       throw new Exception("Previous underrun included");
     q.Render(960,10,0,false);
     q.Render(0,0,24,false);
     q.Incoming(0,5,false);
     q.PublishPlayback();
     if(q.Playback.Max!=5 || q.Underruns!=2 || q.SilentFrames!=552) throw new Exception("Refill and resume");
+    q.AutoTarget=25;
+    string afterChange=q.AudioDetails(false,q.AutoHistory);
+    if(!afterChange.Contains("Underruns since buffer change: 1") || afterChange.Contains("Last underrun: \u2014") ||
+       afterChange.Contains("Last buffer change: \u2014")) throw new Exception("Target stability");
+    q.AutoTarget=20;
+    if(!q.AudioDetails(false,q.AutoHistory).Contains("Underruns since buffer change: 0"))
+       throw new Exception("Shrink baseline");
     q.Render(0,0,480,true);
     q.Incoming(0,250,false);
     q.Render(0,0,480,true);
@@ -94,7 +109,7 @@ partial class Program {
     if(q.Jitter!=1) throw new Exception("Arrival jitter");
     try {
        foreach(bool sender in new[]{false,true}) {
-          active=new Config {Sender=sender,BufferMs=35,Host="private.example",DeviceId="private-device",ProtectedKey="secret-test-key"};
+          active=new Config {Sender=sender,AutoBuffer=false,BufferMs=35,Host="private.example",DeviceId="private-device",ProtectedKey="secret-test-key"};
           quality=new AudioQuality {Mmcss="Audio",Total=1005000,Rate=200,Jitter=0.84,Missing=20,Peer=peer,
              Playback=new AudioQuality.Interval {Mean=15.4,Min=5,Max=25.8,Correction=42},Underruns=1,SilentFrames=48};
           quality.RecordGap(quality.Uptime.Elapsed.Ticks,12.4);
@@ -108,6 +123,11 @@ partial class Program {
              popup.Show();
              Application.DoEvents();
              string report=popup.Diagnostics();
+             if(report.Contains("Last underrun:")==sender || report.Contains("Last buffer change:") ||
+                report.Contains("Underruns since buffer change:")) throw new Exception("Receiver detail visibility");
+             if(report.Contains("Auto buffer min / max:") || !report.Contains("Control auth failures: 0") ||
+                report.Contains("Audio auth failures: 0")==sender) throw new Exception("Mode-specific diagnostics");
+             if(!report.StartsWith("AudioBridge "+BuildInfo.Version+Environment.NewLine)) throw new Exception("Diagnostic version");
              if(!report.Contains("MMCSS: Audio") || report.IndexOf("MMCSS:")!=report.LastIndexOf("MMCSS:"))
                 throw new Exception("MMCSS status missing or duplicated");
              foreach(string label in new[]{"Max loop interval:","GC collections (Gen 0 / 1 / 2):"})
@@ -135,6 +155,24 @@ partial class Program {
                 Thread.Sleep(10);
              }
              if(!popup.IsDisposed || elapsed.ElapsedMilliseconds<700) throw new Exception("Copy dismissal");
+          }
+          if(!sender) {
+             active.AutoBuffer=true;
+             foreach(int target in new[]{25,30,25,25}) quality.AutoTarget=target;
+             quality.ControlAuthFailures=3; quality.AudioAuthFailures=2;
+             using(var autoPopup=new StatisticsPopup()) {
+                string report=autoPopup.Diagnostics();
+                foreach(string item in new[]{"Configured buffer: Auto (25 ms)","Auto buffer min / max: 20 / 30 ms",
+                   "Auto increases: 2","Auto decreases: 1","Control auth failures: 3","Audio auth failures: 2",
+                   "Last buffer change: 00:","Underruns since buffer change: 0"})
+                   if(!report.Contains(item)) throw new Exception("Auto diagnostic: "+item);
+             }
+             quality.NewSession(quality.Peer);
+             var history=quality.AutoHistory;
+             if(history.ChangedAt!=-1 || !quality.AudioDetails(false,history).Contains("Last underrun: \u2014"))
+                throw new Exception("Session timestamp reset");
+             if(history.Min!=20 || history.Max!=20 || history.Target!=20 || history.Increases!=0 || history.Decreases!=0 ||
+                quality.ControlAuthFailures!=0 || quality.AudioAuthFailures!=0) throw new Exception("Session diagnostics reset");
           }
        }
     } finally { active=null; quality=null; Interlocked.Exchange(ref lastPacket,0); }
@@ -281,6 +319,16 @@ partial class Program {
        }
     }
     if(Config.Load(()=>true)!=null || File.Exists(path)) throw new Exception("Reset failed");
+    if(!(Config.Load()??new Config()).AutoBuffer) throw new Exception("Reset must restore Auto");
+    File.WriteAllText(path,"{\"Sender\":false,\"Port\":5000,\"BufferMs\":37}");
+    var legacy=Config.Load(unexpected);
+    if(legacy.AutoBuffer || legacy.BufferMs!=37) throw new Exception("Legacy buffer changed");
+    legacy.SaveKeyOnly();
+    if(Config.Load().AutoBuffer || Config.Load().BufferMs!=37) throw new Exception("Fixed buffer persistence");
+    legacy.AutoBuffer=true;
+    legacy.SaveKeyOnly();
+    var savedAuto=Config.Load(unexpected);
+    if(!savedAuto.AutoBuffer || savedAuto.BufferMs!=37) throw new Exception("Auto persistence");
     var c=new Config {Sender=true,Host="example.org",Port=5999,ProtectedKey="invalid"};
     File.WriteAllText(path,"{");
     try { Config.Load(delegate { c.SaveKeyOnly(); return true; }); throw new Exception("Changed file deleted"); }
@@ -318,8 +366,22 @@ partial class Program {
              bmp.Save(Path.Combine("artifacts",dark?"dark.png":"light.png"));
           }
        }
+       CheckBox automatic=null;
+       NumericUpDown manual=null;
+       foreach(Control control in form.Controls) {
+          if(control.Text=="Auto") automatic=(CheckBox)control;
+          if(control is NumericUpDown && ((NumericUpDown)control).Maximum==500) manual=(NumericUpDown)control;
+       }
+       if(!automatic.Checked || !automatic.Enabled || manual.Enabled || manual.Value!=20)
+          throw new Exception("New receivers must default to Auto");
+       automatic.Checked=false;
+       manual.Value=37; automatic.Checked=true;
+       if(manual.Enabled || !automatic.Enabled) throw new Exception("Receiver Auto");
+       automatic.Checked=false;
+       if(!manual.Enabled || manual.Value!=37) throw new Exception("Lost manual buffer");
        foreach(Control control in form.Controls)
           if(control.Text=="Sender") ((RadioButton)control).Checked=true;
+       if(automatic.Enabled) throw new Exception("Sender Auto enabled");
        foreach(Control control in form.Controls)
           if((control is TextBox && !control.Enabled)||(control is NumericUpDown && ((NumericUpDown)control).Maximum==500 && control.Enabled)) throw new Exception("mode");
     }

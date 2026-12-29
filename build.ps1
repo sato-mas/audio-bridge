@@ -5,13 +5,17 @@ $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
     if (!$Tag) { $Tag = (Get-Content VERSION -Raw).Trim() }
-    if ($Tag -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
-        throw "Expected vMAJOR.MINOR.PATCH, got '$Tag'"
+    if ($Tag -cnotmatch '^v(?<base>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:-(?:dev|rc)\.(?<build>[1-9][0-9]*))?$') {
+        throw "Expected vMAJOR.MINOR.PATCH with optional -dev.N or -rc.N, got '$Tag'"
     }
+    $numeric = '{0}.{1}' -f $Matches['base'],[int]$Matches['build']
     $version = $Tag.Substring(1)
     New-Item -ItemType Directory -Force dist,artifacts | Out-Null
-    '[assembly: System.Reflection.AssemblyVersion("{0}.0")]' -f $version |
-        Set-Content artifacts\Version.cs -Encoding ascii
+    @(
+        '[assembly: System.Reflection.AssemblyVersion("{0}")]' -f $numeric
+        '[assembly: System.Reflection.AssemblyInformationalVersion("{0}")]' -f $version
+        'static class BuildInfo {{ public const string Version = "{0}"; }}' -f $Tag
+    ) | Set-Content artifacts\Version.cs -Encoding ascii
 
     # Use PowerShell 7's Roslyn compiler with .NET Framework references.
     # The Windows inbox csc.exe does not support /platform:arm64.
@@ -59,7 +63,9 @@ try {
         if ($machine -ne @{x64=0x8664; arm64=0xAA64}[$arch]) { throw "Wrong PE architecture for $arch" }
         [IO.File]::WriteAllBytes($exe, $bytes)
         $actual = [Reflection.AssemblyName]::GetAssemblyName($exe).Version
-        if ($actual.ToString() -ne "$version.0") { throw "Unexpected assembly version: $actual" }
+        if ($actual.ToString() -ne $numeric -or (Get-Item $exe).VersionInfo.ProductVersion -cne $version) {
+            throw "Unexpected assembly or product version for $arch"
+        }
 
         $name = "AudioBridge-$arch.zip"
         $zip = Join-Path $PSScriptRoot "dist\$name"

@@ -105,12 +105,13 @@ partial class Program {
     using(var timer=new System.Windows.Forms.Timer()) {
        var status=menu.Items.Add("Stopped");
        StatisticsPopup stats=null;
-       status.Click+=delegate {
+       Action showStatistics=delegate {
           if(stats!=null && !stats.IsDisposed) { stats.Activate(); return; }
           stats=new StatisticsPopup();
           stats.Show();
           stats.Activate();
        };
+       status.Click+=delegate { showStatistics(); };
        Settings dialog=null;
        Action edit=delegate {
           if(dialog!=null) {
@@ -139,6 +140,10 @@ partial class Program {
        tray.Icon=icon;
        tray.Text="AudioBridge";
        tray.ContextMenuStrip=menu;
+       MouseEventHandler trayClick=delegate(object sender,MouseEventArgs e) {
+          if(e.Button==MouseButtons.Left) showStatistics();
+       };
+       tray.MouseClick+=trayClick;
        timer.Interval=250;
        timer.Tick+=delegate {
           if(stop.WaitOne(0)) { exit.PerformClick(); return; }
@@ -170,6 +175,15 @@ partial class Program {
              return;
           }
           tray.Visible=true;
+#if TRAY_TEST
+          trayClick(tray,new MouseEventArgs(MouseButtons.Right,1,0,0,0));
+          if(stats==null && tray.ContextMenuStrip==menu) {
+             trayClick(tray,new MouseEventArgs(MouseButtons.Left,1,0,0,0));
+             if(stats!=null && stats.Visible && !stats.ShowInTaskbar && !menu.Visible)
+                LogTray("Left click opened statistics without tray menu or taskbar button");
+             if(stats!=null) stats.Close();
+          }
+#endif
           try {
              if(initial!=null && BridgeKey.Read(initial.ProtectedKey)!=null) StartAudio(initial);
           } catch(Exception e) { MessageBox.Show(e.Message,"AudioBridge"); }
