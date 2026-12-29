@@ -110,11 +110,15 @@ sealed class SecureAudio:IDisposable {
     byte[] key=mac.ComputeHash(context,0,36);
     try{return new PacketGcm(key);} finally{Array.Clear(key,0,key.Length);}
  }
+ void SendControl(UdpClient udp,byte[] message,IPEndPoint destination){
+    udp.Send(message,Control,destination);
+    if(diagnostics!=null) System.Threading.Interlocked.Increment(ref diagnostics.ControlSent);
+ }
  public void Poll(UdpClient udp){
     if(!sender) return;
     long now=clock.ElapsedMilliseconds;
     if(now>=nextHello){
-       udp.Send(hello,Control);
+       SendControl(udp,hello,null);
        nextHello=now+(Ready?1000:200);
     }
     IPEndPoint from=null;
@@ -122,6 +126,8 @@ sealed class SecureAudio:IDisposable {
  }
  public void ControlMessage(UdpClient udp,byte[] msg,IPEndPoint from){
     if(msg.Length!=Control || msg[0]!=65 || msg[1]!=66 || msg[2]!=50 || msg[3]!=(sender?2:1)) return;
+    // Count recognizable messages before authentication to distinguish wrong keys from silence.
+    if(diagnostics!=null) System.Threading.Interlocked.Increment(ref diagnostics.ControlReceived);
     byte[] check=(byte[])msg.Clone();
     Sign(check,msg[3]);
     if(!Same(check,msg,36,32)){
@@ -140,7 +146,7 @@ sealed class SecureAudio:IDisposable {
        return;
     }
     // Do not switch an active stream on a hello alone.
-    if(Same(reply,msg,4,16)){udp.Send(reply,Control,from);return;}
+    if(Same(reply,msg,4,16)){SendControl(udp,reply,from);return;}
     if(!Same(pending,msg,4,16)){
        pending=(byte[])msg.Clone();
        Buffer.BlockCopy(BridgeKey.RandomBytes(16),0,pending,20,16);
@@ -148,7 +154,7 @@ sealed class SecureAudio:IDisposable {
        if(candidate!=null) candidate.Dispose();
        candidate=Derive(pending);
     }
-    udp.Send(pending,Control,from);
+    SendControl(udp,pending,from);
  }
  public void Send(UdpClient udp,byte[] pcm,AudioQuality quality=null){
     if(!sender || !Ready) throw new InvalidOperationException("Handshake required.");

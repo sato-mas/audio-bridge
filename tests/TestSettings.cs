@@ -91,6 +91,35 @@ partial class Program {
  }
  static void TestStatistics() {
     TestPlaybackMetrics();
+    foreach(string ip in new[]{"10.0.0.1","172.16.0.1","172.31.255.254","192.168.1.10"})
+       if(NetworkDiagnostics.Address(System.Net.IPAddress.Parse(ip))!=ip) throw new Exception("Private address");
+    foreach(string ip in new[]{"172.15.1.1","172.32.1.1","192.169.0.1","100.64.0.1","203.0.113.7","127.0.0.1","169.254.1.1","::1","::ffff:192.168.0.1"})
+       if(NetworkDiagnostics.Address(System.Net.IPAddress.Parse(ip))!="Masked") throw new Exception("Address disclosure");
+    var safe=new System.Text.StringBuilder();
+    var idle=new AudioQuality();
+    NetworkDiagnostics.Append(safe,new Config(),idle);
+    if(!safe.ToString().Contains("Last sender IP: \u2014") ||
+       !(safe.ToString().Contains("Local IP: ") || safe.ToString().Contains("Local networks:")) ||
+       !safe.ToString().Contains("Device selection: Default") || !safe.ToString().Contains("Last packet age: \u2014"))
+       throw new Exception("Idle diagnostics");
+    var adapters=new System.Collections.Generic.List<NetworkDiagnostics.Adapter>();
+    NetworkDiagnostics.AppendAdapters(safe.Clear(),adapters);
+    if(!safe.ToString().Contains("Local IP: Unknown")) throw new Exception("No active adapter");
+    adapters.Add(new NetworkDiagnostics.Adapter("Wi-Fi","Private",System.Net.IPAddress.Parse("192.168.1.20"),24));
+    NetworkDiagnostics.AppendAdapters(safe.Clear(),adapters);
+    if(!safe.ToString().Contains("Local IP: 192.168.1.20/24")) throw new Exception("Single adapter");
+    adapters.Add(new NetworkDiagnostics.Adapter("Ethernet","Public",System.Net.IPAddress.Parse("203.0.113.8"),27));
+    NetworkDiagnostics.AppendAdapters(safe.Clear(),adapters);
+    if(!safe.ToString().StartsWith("Local networks:") || !safe.ToString().Contains("Wi-Fi / Private / 192.168.1.20/24") ||
+       !safe.ToString().Contains("Ethernet / Public / Masked") || safe.ToString().Contains("203.0.113") ||
+       safe.ToString().Contains("/27")) throw new Exception("Multiple adapter privacy");
+    safe.Clear();
+    idle.PacketCompleted();
+    idle.LocalAddress=System.Net.IPAddress.Parse("203.0.113.10");
+    NetworkDiagnostics.Append(safe,new Config {Sender=true,Host="203.0.113.11"},idle);
+    if(safe.ToString().Contains("203.0.113.") || !safe.ToString().Contains("Destination IP: Masked") ||
+       !safe.ToString().Contains("Local IP: Masked") || !idle.PacketAge.EndsWith(" ms"))
+       throw new Exception("Masked diagnostics");
     var peer=new System.Net.IPEndPoint(System.Net.IPAddress.Parse("192.168.1.10"),51000);
     var q=new AudioQuality();
     var stream=new StreamBuffer(5) {Quality=q};
@@ -111,6 +140,7 @@ partial class Program {
        foreach(bool sender in new[]{false,true}) {
           active=new Config {Sender=sender,AutoBuffer=false,BufferMs=35,Host="private.example",DeviceId="private-device",ProtectedKey="secret-test-key"};
           quality=new AudioQuality {Mmcss="Audio",Total=1005000,Rate=200,Jitter=0.84,Missing=20,Peer=peer,
+             Destination=peer.Address,AudioPeak=4866,
              Playback=new AudioQuality.Interval {Mean=15.4,Min=5,Max=25.8,Correction=42},Underruns=1,SilentFrames=48};
           quality.RecordGap(quality.Uptime.Elapsed.Ticks,12.4);
           quality.AudioLoop(); quality.Captured();
@@ -123,6 +153,12 @@ partial class Program {
              popup.Show();
              Application.DoEvents();
              string report=popup.Diagnostics();
+             string nl=Environment.NewLine;
+             if(!report.Contains(nl+"Mode: "+(sender?"Sender":"Receiver")+nl+"Encryption: AES-256-GCM"+nl+
+                (sender?"Windows build:":"Configured buffer:")) ||
+                !report.Contains(nl+nl+"Network type:") || !report.Contains(nl+nl+"Session age:") ||
+                !report.Contains(nl+nl+"Control packets sent: 0"+nl+"Control packets received: 0"+nl) ||
+                report.IndexOf("Mode:")!=report.LastIndexOf("Mode:")) throw new Exception("Diagnostic grouping");
              if(report.Contains("Last underrun:")==sender || report.Contains("Last buffer change:") ||
                 report.Contains("Underruns since buffer change:")) throw new Exception("Receiver detail visibility");
              if(report.Contains("Auto buffer min / max:") || !report.Contains("Control auth failures: 0") ||
@@ -140,7 +176,10 @@ partial class Program {
                 if(report.Contains(label)==sender) throw new Exception("Receiver metric: "+label);
              if(report.Contains("Configured buffer: 35 ms")==sender || report.Contains("Queued audio:")==sender)
                 throw new Exception("Receiver buffer diagnostics");
-             if(report.Contains("192.168.") || report.Contains("private") || report.Contains("secret-test-key") ||
+             if(!report.Contains((sender?"Destination IP: ":"Last sender IP: ")+"192.168.1.10") ||
+                !report.Contains((sender?"Destination port: ":"Listening port: ")+"5000") ||
+                !report.Contains("Audio peak: 4866/32768") || !report.Contains("Device selection: Specific") ||
+                report.Contains("private") || report.Contains("secret-test-key") ||
                 !report.Contains(sender?"Mode: Sender":"Mode: Receiver") || report.Contains("Arrival jitter")==sender ||
                 report.Contains("Max send gap: "+12.4.ToString("F2")+" ms")!=sender ||
                 report.Contains("Socket errors")!=sender) throw new Exception("Diagnostics content");
@@ -354,8 +393,10 @@ partial class Program {
     if(File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"AudioBridge","settings.json")).Contains(key)) throw new Exception("Plain key on disk");
     try {BridgeKey.Parse("invalid");throw new Exception("Bad key accepted");}catch(ArgumentException){}
     Console.WriteLine("PASS: DPAPI key roundtrip, storage and validation");
+    int launches=0;
+    System.Diagnostics.ProcessStartInfo browser=null;
     using(var icon=new Icon(@"assets\AudioBridge.ico",32,32))
-    using(var form=new Settings(c,icon)) {
+    using(var form=new Settings(c,icon,delegate(System.Diagnostics.ProcessStartInfo request) { launches++; browser=request; })) {
        form.Opacity=0; form.ShowInTaskbar=false; form.Show(); Application.DoEvents();
        using(var bmp=new Bitmap(form.Width,form.Height)){
           form.DrawToBitmap(bmp,new Rectangle(0,0,form.Width,form.Height));
@@ -366,6 +407,15 @@ partial class Program {
              bmp.Save(Path.Combine("artifacts",dark?"dark.png":"light.png"));
           }
        }
+       LinkLabel release=null;
+       foreach(Control control in form.Controls) if(control is LinkLabel) release=(LinkLabel)control;
+       if(launches!=0 || release==null || !release.TabStop ||
+          release.Text.Substring(release.LinkArea.Start,release.LinkArea.Length)!=BuildInfo.Version+" \u2197")
+          throw new Exception("Version link or unexpected browser launch");
+       ((IButtonControl)release).PerformClick();
+       if(launches!=1 || !browser.UseShellExecute || browser.FileName!="https://github.com/sato-mas/audio-bridge/releases/latest" ||
+          browser.Arguments!="" || form.IsDisposed || !form.Visible) throw new Exception("Release link activation");
+       Console.WriteLine("PASS: manual GitHub release link, no browser launched");
        CheckBox automatic=null;
        NumericUpDown manual=null;
        foreach(Control control in form.Controls) {

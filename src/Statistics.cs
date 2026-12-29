@@ -13,6 +13,8 @@ sealed class AudioQuality {
  public volatile int Underruns,SocketErrors,Sessions;
  long lastUnderrun=-1,pendingSince;
  public long ControlAuthFailures,AudioAuthFailures;
+ // Retain the handshake across NewSession, like the reconnection total.
+ public long ControlSent,ControlReceived;
  // Publish all target statistics together, allocating only on changes.
  public sealed class BufferHistory {
     public readonly int Target,Min,Max,Increases,Decreases;
@@ -39,6 +41,8 @@ sealed class AudioQuality {
  }
  public volatile string Mmcss="Inactive";
  public volatile IPEndPoint Peer;
+ public volatile IPAddress LocalAddress,Destination;
+ public volatile int AudioPeak=-1;
  public double Jitter=-1;
  public long SilentFrames;
  // Publish a complete interval together. Only the audio worker touches the accumulator.
@@ -84,13 +88,14 @@ sealed class AudioQuality {
     AutoHistory=new BufferHistory();
     Interlocked.Exchange(ref lastUnderrun,-1);
     Peer=null; Jitter=-1;
+    AudioPeak=-1;
     lastCapture=lastLoop=-1;
     captureGap.Clear(); loopInterval.Clear(); udpTime.Clear();
     ClearGaps();
     ResetPlayback();
  }
  void ClearGaps() {
-    packetGap.Clear(); lastPacketTime=-1;
+    packetGap.Clear(); Interlocked.Exchange(ref lastPacketTime,-1);
  }
  void ResetPlayback() {
     started=starved=false;
@@ -169,8 +174,12 @@ sealed class AudioQuality {
        details.AppendLine("Underruns since buffer change: "+(history.ChangedAt<0?"\u2014":
           Math.Max(0,Underruns-history.UnderrunsAtChange).ToString()));
     }
+    details.AppendLine();
+    details.AppendLine("Control packets sent: "+Interlocked.Read(ref ControlSent));
+    details.AppendLine("Control packets received: "+Interlocked.Read(ref ControlReceived));
     details.AppendLine("Control auth failures: "+Interlocked.Read(ref ControlAuthFailures));
     if(!send) details.AppendLine("Audio auth failures: "+Interlocked.Read(ref AudioAuthFailures));
+    details.AppendLine();
     if(send) details.AppendLine("Max capture gap: "+Duration(captureGap.Read(now)));
     return details
        .AppendLine("Max loop interval: "+Duration(loopInterval.Read(now)))
@@ -200,7 +209,13 @@ sealed class AudioQuality {
        if(ms>250) ClearGaps();
        else RecordGap(now,ms);
     }
-    lastPacketTime=now;
+    Interlocked.Exchange(ref lastPacketTime,now);
+ }
+ public string PacketAge {
+    get {
+       long last=Interlocked.Read(ref lastPacketTime);
+       return last<0?"\u2014":((Uptime.Elapsed.Ticks-last)/TimeSpan.TicksPerMillisecond)+" ms";
+    }
  }
  public void Incoming(int gap,double elapsedMs,bool reset) {
     if(elapsedMs>=250) { ClearGaps(); ResetPlayback(); }
@@ -253,7 +268,7 @@ partial class Program {
        copy.SetBounds(Width-Px(50),Height-Px(43),Px(34),Px(34));
        copy.BackColor=BackColor; copy.ForeColor=ForeColor;
        copy.FlatAppearance.MouseOverBackColor=border;
-       tips.SetToolTip(copy,"Copy diagnostics");
+       tips.SetToolTip(copy,"Copy diagnostics (may include private IPv4 addresses of all active adapters and UDP port)");
        Controls.Add(copy);
        Snapshot();
        refresh.Tick+=delegate {
@@ -322,15 +337,23 @@ partial class Program {
        }
        Add("Reconnections",Math.Max(0,q.Sessions-1).ToString());
     }
-    // Only allow display metrics and fixed platform information into the clipboard.
+    // Never copy the display endpoint: it can include a host name or public IP.
     public string Diagnostics() {
        var text=new StringBuilder(version);
        text.AppendLine().AppendLine("Status: "+status);
+       foreach(var line in lines)
+          if(line.Key=="Mode" || line.Key=="Encryption") text.AppendLine(line.Key+": "+line.Value);
        if(Receiver) text.AppendLine("Configured buffer: "+configuredBuffer);
        text.AppendLine("Windows build: "+Microsoft.Win32.Registry.GetValue(
           @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion","CurrentBuildNumber","unknown"));
        text.AppendLine("Architecture: "+Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE"));
-       foreach(var line in lines) text.AppendLine(line.Key+": "+line.Value);
+       if(config!=null && active==config && quality!=null) {
+          text.AppendLine();
+          NetworkDiagnostics.Append(text,config,quality,status=="No recent packets");
+       }
+       text.AppendLine();
+       foreach(var line in lines)
+          if(line.Key!="Mode" && line.Key!="Encryption") text.AppendLine(line.Key+": "+line.Value);
        if(mmcss!=null) text.AppendLine("MMCSS: "+mmcss);
        if(audioDetails!=null) text.AppendLine(audioDetails);
        return text.ToString().TrimEnd();

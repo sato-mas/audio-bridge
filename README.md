@@ -14,7 +14,7 @@ Listen to audio from one Windows 11 PC on another over your LAN. Playback contin
 
 Choose `AudioBridge-x64.zip` for Intel or AMD PCs and `AudioBridge-arm64.zip` for Windows on Arm. Each ZIP contains only `AudioBridge.exe`.
 
-[What's new in v1.6.0](docs/releases/v1.6.0.md) · [Quick start](#quick-start)
+[What's new in v1.7.0](docs/releases/v1.7.0.md) · [Quick start](#quick-start)
 
 ## Two PCs, one headset
 
@@ -71,6 +71,7 @@ Double-click `AudioBridge.exe`. On first launch, **Receiver** is selected and st
 | Buffer (ms) | Turn off Auto on the receiver to set a fixed buffer of 5–500 ms (initial manual value 20 ms). Start with 10 ms when both PCs use Ethernet. If either PC uses Wi-Fi, try 40–60 ms. Adjust for dropouts and latency. Hover over the label or field for recommendations. |
 | Auto | On by default for new receivers and after a settings reset. Auto starts at 20 ms and adjusts between 10 and 80 ms. Clear Auto to restore the saved manual value. Upgrades from v1.5.0 or earlier keep the previous fixed value. |
 | Security Key | Paste the shared key or generate one on a single PC. See [Security Key](#security-key). |
+| Version number ↗ | Click the version number at the bottom of Settings to open the [latest GitHub release](https://github.com/sato-mas/audio-bridge/releases/latest) in your default browser. This leaves your settings unchanged and does not save pending edits. |
 | Start with Windows | Start in the tray at sign-in for the current user. Off by default. |
 
 **Apply** saves changes and restarts the stream. **OK** also closes the window. **Cancel** discards unapplied changes. The window follows your Windows app theme and accent color, adjusting brightness for readability.
@@ -112,11 +113,12 @@ AudioBridge reopens UDP and the audio device after Windows resumes or a local IP
 
 ## Stream statistics
 
-Left-click the tray icon to view stream statistics. You can also right-click the icon and select the status at the top of the menu. The panel refreshes once a second. Click outside it, press Esc, or select × to close it. Only the **Copy diagnostics** icon at the bottom right copies the report. The panel closes shortly after a successful copy. The report omits the peer address, device ID, computer and user names, and Security Key.
+Left-click the tray icon to view stream statistics. You can also right-click the icon and select the status at the top of the menu. The panel refreshes once a second. Click outside it, press Esc, or select × to close it. Only the **Copy diagnostics** icon at the bottom right copies the report. The panel closes shortly after a successful copy. Reports can include private IPv4 addresses and UDP ports. Review them before sharing.
 
 Packet totals, missing packets, socket errors, underruns, inserted silence and GC counts restart with each authenticated session, matching **Session age**. Audio data includes encrypted audio datagrams, excluding control traffic and IP/UDP headers. The sender reports local activity only. The receiver counts gaps in authenticated audio sequence numbers. **Reconnections** counts subsequent sessions since startup or the last settings change. A brief pause alone does not start a new session.
 
 - **Max send gap** measures the longest interval between successful audio UDP sends on the sender. **Max receive gap** measures the longest interval between accepted audio packets on the receiver. Both cover the last 10 seconds and reset on a new session or a pause over 250 ms. Neither measures one-way latency. **Arrival jitter** measures variation in arrival intervals. Packet batching and local scheduling can affect all three values.
+- **Control packets sent / received** count control traffic since startup or the last settings application, separately from audio packets. Received counts include control packets that failed authentication.
 - On the receiver, **Last underrun** shows how long ago the last confirmed underrun began. In Auto mode, **Last buffer change** shows the time since the target last changed. **Underruns since buffer change** excludes the underrun that triggered an increase. A dash means the event has not occurred in this session.
 - **Copy diagnostics** includes control packet authentication failures on both PCs and audio packet authentication failures on the receiver. With Auto enabled, the receiver also reports the minimum and maximum targets (including the initial 20 ms) and how many times the target increased or decreased. These counters reset when a new session starts.
 - On both PCs, **Copy diagnostics** shows whether the capture or playback thread registered with Windows Multimedia Class Scheduler Service (**MMCSS**). If registration fails, streaming continues at normal priority. Both reports show the longest interval between audio loop starts (Max loop interval) over the last 10 seconds. The sender also reports the longest WASAPI capture interval (Max capture gap) and UDP send call after encryption (Max UDP send time). The receiver reports the longest UDP receive call after data becomes available (Max UDP receive time), excluding packet arrival wait and decryption. Capture gaps over 250 ms restart the capture window. GC collections shows process-wide counts by generation for this session. The peaks may occur at different times.
@@ -176,6 +178,14 @@ Starting with v1.6.0, `receive` uses Auto when you omit `--buffer-ms`, regardles
 
 ## Troubleshooting
 
+**Optional AI-assisted diagnosis**
+
+1. Save [diagnostics.md](docs/diagnostics.md) and drag the file into the message box in ChatGPT, Gemini or another assistant. Leave the file unchanged.
+2. While the problem occurs, left-click the tray icon on each PC. Select **Copy diagnostics** at the bottom right and paste each report into the same message. Receiver and Sender can appear in either order.
+3. Review the message and send it. No question or separator is required. In a new chat, you can specify your preferred language or describe the symptom in that language. If the assistant has no language preference to follow, the instructions default to English.
+
+Reports may include private IP addresses from VPNs and virtual adapters, as well as UDP ports. If needed, replace each address consistently with a label such as PC-A. Keep the Security Key and settings file private. AudioBridge never uploads reports automatically.
+
 | Symptom | What to check |
 | --- | --- |
 | TX peak stays at zero | Play audio on the selected sender device. |
@@ -225,6 +235,10 @@ In **Sender** mode, AudioBridge captures everything playing through the selected
 
 AudioBridge saves the mode, destination, port, buffer size, device ID and a Windows DPAPI-protected copy of the key (current user) in `%LOCALAPPDATA%\AudioBridge\settings.json` until you change or delete them. Settings lists local IPv4 addresses. Selecting a copy icon places that address on the Windows clipboard.
 
+Update checks are manual. Your default browser contacts GitHub only when you select the version link. AudioBridge does not check for updates or download them automatically.
+
+**Copy diagnostics** writes only to the clipboard. It includes private IPv4 addresses (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), prefix length, UDP port, network type and profile, device selection mode, audio peak and time since the last audio packet. A receiver waiting for audio or reporting no recent packets can include all active IPv4 adapters, including VPN and virtual adapters. IP addresses outside the listed ranges are masked. Reports exclude hostnames, SSIDs, MAC addresses, device IDs, computer and user names, and the Security Key. AudioBridge never uploads reports. Redact addresses as needed before posting to a public issue or an external AI service. This masking does not apply to CLI output or screenshots.
+
 ## Uninstall
 
 On each PC, open PowerShell in the folder containing AudioBridge.exe and run
@@ -251,6 +265,8 @@ Build on Windows 11 with PowerShell 7 (pwsh) and .NET Framework 4.8.1. The build
 - Source code is in [src](src/), tests in [tests](tests/), and the embedded icon in [assets](assets/). Regenerate the icon with `tools/make-icon.ps1`. Test outputs go to `artifacts/`.
 
 Use `.\AudioBridge.exe --version | Out-Host` to identify a build. Development builds use `v1.6.0-dev.1`, `v1.6.0-dev.2` and so on. Release candidates use `-rc.N`. Increment the suffix in `VERSION` for each new test milestone. Only stable tags publish releases.
+
+- Optional: run `.\tests\test-resources.ps1` to repeat 400 UI operations in a separate test process. The test uses loopback and an in-memory clipboard. Measurements are saved under `artifacts/stress/`.
 
 ## GitHub Releases
 

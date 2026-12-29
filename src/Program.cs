@@ -140,6 +140,7 @@ partial class Program {
                 waitingForPeer=!channel.Ready;
                 if(quality!=null && channel.SessionCount!=senderSession) {
                    senderSession=channel.SessionCount;
+                   peak=0;
                    quality.NewSession((IPEndPoint)udp.Client.RemoteEndPoint);
                 }
                 if(!waitingForPeer) Volatile.Write(ref connectedGeneration,generation);
@@ -156,13 +157,14 @@ partial class Program {
                    if((flags&2)!=0) Array.Clear(data,0,n*4);
                    else Marshal.Copy(ptr,data,0,n*4);
                 } finally { input.ReleaseBuffer(n); }
-                if(showStats) peak=Peak(data,n*4,peak);
+                if(showStats || quality!=null) peak=Peak(data,n*4,peak);
                 if(!probe && channel.Ready) SendAudio(stream,udp,data,n*4);
                 if(timer.ElapsedMilliseconds<1000) continue;
              }
           } else {
              Render output=(Render)service;
              int before=stream.Packets;
+             int sessions=quality==null?0:quality.Sessions;
              for(int i=0;!probe && i<64 && udp.Available>0;i++){
                 long start=quality==null?0:quality.Uptime.Elapsed.Ticks;
                 byte[] datagram=udp.Receive(ref peer);
@@ -170,12 +172,13 @@ partial class Program {
                 channel.Receive(udp,datagram,peer,stream);
              }
              if(!probe && channel.Failed) ReportAuthFailure(channel);
+             if(quality!=null && sessions!=quality.Sessions) peak=0;
              if(stream.Packets!=before) Interlocked.Exchange(ref lastPacket,Stopwatch.GetTimestamp());
              c.Padding(out n);
              n=Math.Min(capacity,720)-n;
              if(n>0) {
                 stream.Read(data,n*4);
-                if(showStats) peak=Peak(data,n*4,peak);
+                if(showStats || quality!=null) peak=Peak(data,n*4,peak);
                 if(diagnostic) {
                    // Measure received PCM but never feed it back to the speaker.
                    Array.Clear(data,0,n*4);
@@ -194,6 +197,7 @@ partial class Program {
           }
           if(probe && timer.ElapsedMilliseconds>=200) break;
           if(timer.ElapsedMilliseconds>=1000) {
+             if(quality!=null) quality.AudioPeak=peak;
              if(quality!=null && !send) quality.PublishPlayback();
              if(showStats) Console.WriteLine("{0} packets={1} peak={2}/32768 {3}",send?"TX":"RX",stream.Packets,peak,send?udp.Client.RemoteEndPoint.ToString():peer.ToString()+stream.Stats);
              stream.Packets=0; peak=0;
@@ -245,11 +249,20 @@ partial class Program {
           Interlocked.Exchange(ref lastPacket,0);
           Interlocked.Exchange(ref lastFailure,0);
           waitingForPeer=config.Sender;
-          if(quality!=null) quality.ClearStream();
+          if(quality!=null) {
+             quality.ClearStream();
+             quality.LocalAddress=quality.Destination=null;
+          }
           try {
              using(var udp=first??new UdpClient(config.Sender?0:config.Port)) {
                 first=null;
-                if(config.Sender) udp.Connect(config.Host,config.Port);
+                if(config.Sender) {
+                   udp.Connect(config.Host,config.Port);
+                   if(quality!=null) {
+                      quality.LocalAddress=((IPEndPoint)udp.Client.LocalEndPoint).Address;
+                      quality.Destination=((IPEndPoint)udp.Client.RemoteEndPoint).Address;
+                   }
+                }
                 devices=(Devices)new Enumerator();
                 try { Run(config.Sender,udp,false,generation,secret,!config.Sender && config.AutoBuffer); }
                 finally { Marshal.ReleaseComObject(devices); devices=null; }
@@ -536,6 +549,7 @@ class StreamBuffer {
     }
     if(Quality!=null && (newSession || gap>=0)) {
        if(newSession) Quality.NewSession(peer);
+       else if(peer!=null) Quality.Peer=peer;
        Quality.Incoming(newSession?0:gap,age.Elapsed.TotalMilliseconds,reset);
        // Attribute the shortage that triggered growth to the previous target.
        if(adaptive!=null) Quality.AutoTarget=adaptive.Target;
@@ -796,20 +810,27 @@ class StreamBuffer {
        IPEndPoint ep=null;
        byte[] secret=BridgeKey.RandomBytes(32);
        var authStats=new AudioQuality();
-       using(var sender=new SecureAudio(secret,true))
+       var txStats=new AudioQuality();
+       using(var sender=new SecureAudio(secret,true,txStats))
        using(var receiver=new SecureAudio(secret,false,authStats))
        using(var wrong=new SecureAudio(BridgeKey.RandomBytes(32),false,authStats)){
        StreamBuffer b=new StreamBuffer(20,sender);
        tx.Client.ReceiveTimeout=2000;
        sender.Poll(tx);
        var hello=rx.Receive(ref ep);
+       receiver.ControlMessage(rx,new byte[hello.Length],ep);
+       if(authStats.ControlReceived!=0) throw new Exception("Malformed control counted");
        wrong.Receive(rx,hello,ep,b);
+       if(authStats.ControlReceived!=1 || authStats.ControlSent!=0) throw new Exception("Rejected control counts");
        if(!wrong.Failed) throw new Exception("Wrong key accepted");
        if(authStats.ControlAuthFailures!=1 || authStats.AudioAuthFailures!=0) throw new Exception("Control failure count");
        receiver.Receive(rx,hello,ep,b);
        var answer=tx.Receive(ref ep);
        sender.ControlMessage(tx,answer,ep);
        if(!sender.Ready) throw new Exception("Handshake failed");
+       txStats.NewSession(ep);
+       if(txStats.ControlSent!=1 || txStats.ControlReceived!=1 || authStats.ControlSent!=1 || authStats.ControlReceived!=2)
+          throw new Exception("Handshake traffic counts");
        byte[] src=new byte[P*4],dst=new byte[src.Length];
        Random r=new Random(7);
        byte[] tail=new byte[32];

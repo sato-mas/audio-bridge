@@ -139,6 +139,8 @@ partial class Program {
           if(dark?l>=168:l<=104) break;
           accent=Mix(accent,dark?Color.White:Color.Black,10);
        }
+       appName.LinkColor=appName.VisitedLinkColor=hc?SystemColors.HotTrack:accent;
+       appName.ActiveLinkColor=ForeColor;
        foreach(Control c in Controls) {
           c.BackColor=(c==startup || c==appName)?BackColor:card; c.ForeColor=ForeColor;
           var b=c as ActionButton;

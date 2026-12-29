@@ -191,7 +191,13 @@ partial class Program {
     readonly NumericUpDown buffer=new NumericUpDown {Minimum=5,Maximum=500};
     readonly CheckBox autoBuffer=new CheckBox {Text="Auto",AccessibleName="Automatic receive buffer"};
     readonly CheckBox startup=new CheckBox {Text="Start with Windows"};
-    readonly Label appName=new Label {Text="AudioBridge "+BuildInfo.Version,TextAlign=ContentAlignment.MiddleLeft};
+    const string ReleasesUrl="https://github.com/sato-mas/audio-bridge/releases/latest";
+    const string AppPrefix="AudioBridge ";
+    readonly LinkLabel appName=new LinkLabel {
+       Text=AppPrefix+BuildInfo.Version+" \u2197",TextAlign=ContentAlignment.MiddleLeft,
+       LinkBehavior=LinkBehavior.HoverUnderline,UseCompatibleTextRendering=true,TabStop=true,
+       AccessibleDescription="View the latest release on GitHub in your default browser"
+    };
     readonly System.Collections.Generic.List<string> ids=new System.Collections.Generic.List<string>();
     T Put<T>(T control,int x,int y,int w,int h) where T:Control {
        control.SetBounds(x,y,w,h); Controls.Add(control); return control;
@@ -203,7 +209,7 @@ partial class Program {
        ids.Add(key); device.Items.Add(name);
        device.DropDownWidth=Math.Max(device.DropDownWidth,Math.Min(800,TextRenderer.MeasureText(name,Font).Width+40));
     }
-    public Settings(Config c,Icon icon) {
+    public Settings(Config c,Icon icon,Action<System.Diagnostics.ProcessStartInfo> launch=null) {
        SuspendLayout();
        Text="AudioBridge Settings"; Icon=icon;
        StartPosition=FormStartPosition.CenterScreen;
@@ -289,6 +295,18 @@ partial class Program {
        };
        y+=51;
        Put(appName,48,y,446,26);
+       appName.LinkArea=new LinkArea(AppPrefix.Length,appName.Text.Length-AppPrefix.Length);
+       tips.SetToolTip(appName,"View the latest release on GitHub");
+       appName.LinkClicked+=delegate {
+          var request=new System.Diagnostics.ProcessStartInfo(ReleasesUrl) {UseShellExecute=true};
+          try {
+             if(launch!=null) launch(request);
+             else using(System.Diagnostics.Process.Start(request)) {}
+          } catch(Exception ex) {
+             MessageBox.Show(this,"Could not open the default browser.\n"+ReleasesUrl+"\n\n"+ex.Message,
+                             "AudioBridge",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+          }
+       };
        y+=38;
        Put(startup,24,y+3,174,28); startup.Checked=Config.Startup;
        var apply=Put(new ActionButton {Text="Apply"},204,y,90,34);
