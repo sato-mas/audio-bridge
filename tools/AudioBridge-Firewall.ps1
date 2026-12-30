@@ -8,17 +8,19 @@
   Run as administrator on each PC except when viewing help.
   With no arguments, report network and firewall settings without changes.
   Role changes affect matching local rules across all AudioBridge.exe paths.
-  Check the audit first. The role and port must match any saved settings.
+  Check the audit first. Match the saved role and include all active saved ports.
 .PARAMETER Help
   Show this help without reading or changing firewall settings.
 .PARAMETER Role
   Sender disables matching inbound allows. Receiver also creates a Private
-  UDP allow rule limited to the receiver executable, port and sender addresses.
+  UDP allow rule limited to the receiver executable, ports and sender addresses.
 .PARAMETER SenderIP
   One or more private LAN IPv4 addresses. Required when applying Receiver.
   Supply the full list each time. The new list replaces the previous one.
 .PARAMETER Port
-  UDP port (1-65535). Defaults to the saved port or 5000.
+  One to three distinct receiver UDP ports (1-65535), separated by commas.
+  Every listed sender can reach every listed port. Supply the full list each time.
+  Defaults to all active saved ports or 5000. Sender accepts just one port.
 .PARAMETER ExePath
   Receiver executable path. Defaults to the running AudioBridge.exe or
   AudioBridge.exe next to this script.
@@ -45,6 +47,9 @@
   .\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10,192.168.1.11,192.168.1.12 -Port 5000 -Apply
   Allow multiple senders in a single Private UDP rule. Use one sender at a time.
 .EXAMPLE
+  .\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10,192.168.1.11 -Port 5000,5001,5002 -Apply
+  Allow either sender on any of three ports. Run one receiver per port.
+.EXAMPLE
   .\AudioBridge-Firewall.ps1 -Restore 'path-to-backup.json'
   Undo a previous role change using the printed restore path.
 .EXAMPLE
@@ -59,7 +64,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Help')][switch]$Help,
     [Parameter(ParameterSetName='Review')][ValidateSet('Sender','Receiver')][string]$Role,
     [Parameter(ParameterSetName='Review')][string[]]$SenderIP,
-    [Parameter(ParameterSetName='Review')][ValidateRange(1,65535)][int]$Port=5000,
+    [Parameter(ParameterSetName='Review')][string[]]$Port='5000',
     [Parameter(ParameterSetName='Review')][string]$ExePath,
     [Parameter(ParameterSetName='Review')][Parameter(ParameterSetName='Remove')][switch]$Apply,
     [Parameter(Mandatory,ParameterSetName='Remove')][switch]$Remove,
@@ -69,6 +74,32 @@ $ErrorActionPreference='Stop'
 if ($PSCmdlet.ParameterSetName -eq 'Help') {
     Get-Help -Name $PSCommandPath -Detailed
     return
+}
+function Get-BridgePorts([string[]]$Values) {
+    $parts=@($Values -split ',')
+    if (!$parts.Count -or $parts.Count -gt 3) { throw 'Specify one to three UDP ports.' }
+    $numbers=foreach ($part in $parts) {
+        if ($part.Trim() -notmatch '^[0-9]{1,5}$' -or [int]$part -lt 1 -or [int]$part -gt 65535) {
+            throw "Invalid UDP port '$part'. Use 1-65535."
+        }
+        [int]$part
+    }
+    $unique=@($numbers | Sort-Object -Unique)
+    if ($unique.Count -ne $parts.Count) { throw 'Duplicate UDP port.' }
+    if ($Role -eq 'Sender' -and $unique.Count -ne 1) { throw 'Sender requires one port.' }
+    $unique
+}
+function Test-BridgePorts([string]$Actual,[int[]]$Expected) {
+    # Windows can return adjacent ports as a range, in any order.
+    $seen=@()
+    foreach ($entry in ($Actual -split ',')) {
+        if ($entry -notmatch '^([0-9]{1,5})(?:-([0-9]{1,5}))?$') { return $false }
+        $first=[int]$Matches[1]
+        $last=if ($Matches[2]) { [int]$Matches[2] } else { $first }
+        if ($last -lt $first -or $last-$first -ge $Expected.Count) { return $false }
+        $seen+=$first..$last
+    }
+    return (($seen | Sort-Object -Unique) -join ',') -eq ($Expected -join ',')
 }
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -140,23 +171,30 @@ $profiles | Format-Table InterfaceAlias,NetworkCategory,IPv4Connectivity
 Get-NetIPAddress -AddressFamily IPv4 | Where-Object InterfaceIndex -In $profiles.InterfaceIndex |
     Format-Table InterfaceAlias,IPAddress,PrefixLength
 Get-NetFirewallProfile -PolicyStore ActiveStore | Format-Table Name,Enabled,DefaultInboundAction,DefaultOutboundAction
+$cfg=$null
 $settings=Join-Path $env:LOCALAPPDATA 'AudioBridge\settings.json'
 if (Test-Path -LiteralPath $settings) {
     $cfg=Get-Content -LiteralPath $settings -Raw -Encoding UTF8 | ConvertFrom-Json
-    $cfg | Format-List Sender,Host,Port
-    if (!$PSBoundParameters.ContainsKey('Port')) { $Port=[int]$cfg.Port }
+    $cfg | Format-List Sender,Host,Port,Port2,Port3
+    $savedPorts=@($cfg.Port)
+    if (!$cfg.Sender) {
+        foreach ($extra in $cfg.Port2,$cfg.Port3) {
+            if ($null -ne $extra -and $extra -ne 0) { $savedPorts+=$extra }
+        }
+    }
+    if (!$PSBoundParameters.ContainsKey('Port')) { $Port=$savedPorts }
 }
+$ports=@(Get-BridgePorts $Port)
 $running=@(Get-Process -Name AudioBridge -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path -Unique)
 $running
 $current=@(Get-BridgeAllows ActiveStore)
 $current | Format-List
 if (!$Apply) { Write-Output 'Audit only. No changes made.'; return }
 if (!$Role) { throw 'Specify -Role Sender or -Role Receiver.' }
-if ($cfg -and ($cfg.Sender -ne ($Role -eq 'Sender') -or $cfg.Port -ne $Port)) {
-    throw 'Role or port differs from saved settings. Check AudioBridge Settings first.'
+if ($cfg -and ($cfg.Sender -ne ($Role -eq 'Sender') -or @($savedPorts | Where-Object { $_ -notin $ports }).Count)) {
+    throw "Match the saved role and include all active saved ports ($($savedPorts -join ',')). Check AudioBridge Settings first."
 }
 if ($Role -eq 'Receiver') {
-    if ($Port -lt 1 -or $Port -gt 65535) { throw 'Invalid UDP port.' }
     if ($profiles.NetworkCategory -notcontains 'Private') { throw 'No active Private network.' }
     if (!$SenderIP.Count) { throw 'Specify at least one sender LAN IPv4 address with -SenderIP.' }
     $localIPs=(Get-NetIPAddress -AddressFamily IPv4).IPAddress
@@ -185,7 +223,7 @@ $change | ConvertTo-Json | Set-Content -LiteralPath $backupPath -Encoding UTF8
 Write-Output "Restore file: $backupPath"
 try {
     if ($change.Created) {
-        New-NetFirewallRule -Name $change.Created -DisplayName "AudioBridge Private UDP $Port" -Profile Private -Direction Inbound -Action Allow -Program $exe.FullName -Protocol UDP -LocalPort $Port -RemoteAddress $SenderIP -EdgeTraversalPolicy Block | Out-Null
+        New-NetFirewallRule -Name $change.Created -DisplayName "AudioBridge Private UDP $($ports -join ',')" -Profile Private -Direction Inbound -Action Allow -Program $exe.FullName -Protocol UDP -LocalPort ([string[]]$ports) -RemoteAddress $SenderIP -EdgeTraversalPolicy Block | Out-Null
     }
     foreach ($item in $old) {
         Get-NetFirewallRule -Name $item.Name -PolicyStore PersistentStore | Where-Object Name -EQ $item.Name | Disable-NetFirewallRule
@@ -195,7 +233,7 @@ try {
     if ($change.Created) {
         $added=@($after | Where-Object Name -EQ $change.Created)
         if ($added.Count -ne 1 -or $added[0].Profile -ne 'Private' -or $added[0].Protocol -ne 'UDP' -or
-            $added[0].Port -ne "$Port" -or $added[0].Program -ne $exe.FullName -or
+            !(Test-BridgePorts $added[0].Port $ports) -or $added[0].Program -ne $exe.FullName -or
             (($added[0].From -split ',' | Sort-Object -Unique) -join ',') -ne ($SenderIP -join ',')) {
             throw 'Receiver rule verification failed.'
         }

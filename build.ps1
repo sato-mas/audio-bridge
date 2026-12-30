@@ -2,6 +2,40 @@
 param([string]$Tag)
 
 $ErrorActionPreference = 'Stop'
+function Add-MixerIcons($Compilation, [IO.Stream]$Resources) {
+    # Roslyn emits one icon group (32512) per .res stream. Append three
+    # additional groups, remapping both image IDs and their group references.
+    $Resources.Position=$Resources.Length
+    foreach ($slot in 1..3) {
+        $icon=[IO.File]::OpenRead((Join-Path $PSScriptRoot "assets\AudioBridge-$slot.ico"))
+        try { $res=$Compilation.CreateDefaultWin32Resources($false,$true,$null,$icon) }
+        finally { $icon.Dispose() }
+        try { $bytes=$res.ToArray() } finally { $res.Dispose() }
+        $offset=32 # skip the null .res header
+        while ($offset -lt $bytes.Length) {
+            $size=[BitConverter]::ToInt32($bytes,$offset)
+            $header=[BitConverter]::ToInt32($bytes,$offset+4)
+            $type=[BitConverter]::ToUInt16($bytes,$offset+10)
+            $id=[BitConverter]::ToUInt16($bytes,$offset+14)
+            if ($header -ne 32 -or $type -notin 3,14) { throw 'Unexpected Win32 icon resource' }
+            $delta=100*$slot
+            if ($type -eq 14) {
+                $data=$offset+$header
+                $count=[BitConverter]::ToUInt16($bytes,$data+4)
+                for ($i=0;$i -lt $count;$i++) {
+                    $at=$data+6+14*$i+12
+                    $image=[BitConverter]::ToUInt16($bytes,$at)
+                    [BitConverter]::GetBytes([uint16]($image+$delta)).CopyTo($bytes,$at)
+                }
+                $delta=$slot
+            }
+            [BitConverter]::GetBytes([uint16]($id+$delta)).CopyTo($bytes,$offset+14)
+            $offset=($offset+$header+$size+3) -band -4
+        }
+        $Resources.Write($bytes,32,$bytes.Length-32)
+    }
+    $Resources.Position=0
+}
 Push-Location $PSScriptRoot
 try {
     if (!$Tag) { $Tag = (Get-Content VERSION -Raw).Trim() }
@@ -51,6 +85,7 @@ try {
         $output = [IO.MemoryStream]::new()
         try {
             $win32 = $compilation.CreateDefaultWin32Resources($true, $false, $null, $icon)
+            Add-MixerIcons $compilation $win32
             $result = $compilation.Emit($output, $null, $null, $win32, $resources)
             if (!$result.Success) { throw ($result.Diagnostics -join [Environment]::NewLine) }
             $bytes = $output.ToArray()

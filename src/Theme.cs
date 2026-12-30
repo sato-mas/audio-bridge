@@ -33,10 +33,11 @@ partial class Program {
     protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e); pressed=true; Invalidate();}
     protected override void OnMouseUp(MouseEventArgs e){pressed=false; Invalidate(); base.OnMouseUp(e);}
     protected override void OnPaint(PaintEventArgs e) {
-       var color=Mix(Fill,ForeColor,pressed?15:hover?7:0);
-       e.Graphics.Clear(Parent.BackColor);
-       Round(e.Graphics,new Rectangle(1,1,Width-3,Height-3),5,color,Edge);
-       TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,ForeColor,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+       var color=Enabled?Mix(Fill,ForeColor,pressed?15:hover?7:0):Mix(BackColor,ForeColor,4);
+       var ink=Enabled?ForeColor:SystemInformation.HighContrast?SystemColors.GrayText:Mix(BackColor,ForeColor,38);
+       e.Graphics.Clear(BackColor);
+       Round(e.Graphics,new Rectangle(1,1,Width-3,Height-3),5,color,Enabled?Edge:Mix(BackColor,Edge,55));
+       TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,ink,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
        if(Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics,new Rectangle(4,4,Width-8,Height-8),ForeColor,color);
     }
  }
@@ -77,7 +78,7 @@ partial class Program {
     void InitTheme(Panel addresses) {
        DoubleBuffered=true;
        ipPanel=addresses;
-       foreach(var number in new[]{port,buffer}) {
+       foreach(var number in new[]{port,inputs[1],inputs[2],buffer}) {
           foreach(Control child in number.Controls) {
              if(child is TextBoxBase) continue;
              child.Paint+=delegate(object sender,PaintEventArgs e) {
@@ -90,9 +91,9 @@ partial class Program {
           }
        }
        securityKey.BorderStyle=destination.BorderStyle=BorderStyle.None;
-       port.BorderStyle=buffer.BorderStyle=BorderStyle.None;
+       port.BorderStyle=inputs[1].BorderStyle=inputs[2].BorderStyle=buffer.BorderStyle=BorderStyle.None;
        device.FlatStyle=FlatStyle.Flat;
-       foreach(Control input in new Control[]{securityKey,destination,port,buffer,device}) {
+       foreach(Control input in new Control[]{securityKey,destination,port,inputs[1],inputs[2],buffer,device}) {
           input.Enter+=delegate { Invalidate(); };
           input.Leave+=delegate { Invalidate(); };
           input.EnabledChanged+=delegate { Invalidate(); };
@@ -145,7 +146,7 @@ partial class Program {
           c.BackColor=(c==startup || c==appName)?BackColor:card; c.ForeColor=ForeColor;
           var b=c as ActionButton;
           if(b!=null) {
-             b.BackColor=BackColor;
+             b.BackColor=Array.IndexOf(portActions,b)>=0?card:BackColor;
              b.Fill=b.Primary?accent:field; b.Edge=b.Primary?accent:edge;
              if(b.Primary) b.ForeColor=hc?SystemColors.HighlightText:dark?Color.Black:Color.White;
           }
@@ -172,14 +173,19 @@ partial class Program {
        int left=12, width=ClientSize.Width-25;
        if(Icon!=null) g.DrawIcon(Icon,new Rectangle(startup.Left,appName.Top+4,18,18));
        Round(g,new Rectangle(left,sender.Top-12,width,ipPanel.Bottom-sender.Top+22),8,card,edge);
-       Round(g,new Rectangle(left,destination.Top-19,width,port.Bottom-destination.Top+37),8,card,edge);
-       Round(g,new Rectangle(left,device.Top-15,width,buffer.Bottom-device.Top+33),8,card,edge);
+       int bottom=port.Bottom;
+       foreach(var input in inputs) if(input.Visible) bottom=input.Bottom;
+       Round(g,new Rectangle(left,destination.Top-19,width,bottom-destination.Top+37),8,card,edge);
+       Round(g,new Rectangle(left,device.Top-15,width,(sender.Checked?device.Bottom:buffer.Bottom)-device.Top+33),8,card,edge);
        Round(g,new Rectangle(left,securityKey.Top-19,width,securityKey.Height+38),8,card,edge);
        using(var p=new Pen(edge)) {
-          foreach(int y in new[]{ipPanel.Top-6,port.Top-14,buffer.Top-14})
-             g.DrawLine(p,left+12,y,ClientSize.Width-left-12,y);
+          g.DrawLine(p,left+12,ipPanel.Top-6,ClientSize.Width-left-12,ipPanel.Top-6);
+          foreach(var input in new[]{port,inputs[1],inputs[2],buffer})
+             if(input.Visible && input.Top>destination.Top)
+                g.DrawLine(p,left+12,input.Top-14,ClientSize.Width-left-12,input.Top-14);
        }
-       foreach(Control c in new Control[]{securityKey,destination,port,device,buffer}) {
+       foreach(Control c in new Control[]{securityKey,destination,port,inputs[1],inputs[2],device,buffer}) {
+          if(!c.Visible) continue;
           int pad=c==device?6:8;
           int top=c.Top-(c==device?3:7);
           var r=new Rectangle(c.Left-pad,top,c.Width+2*pad,33);

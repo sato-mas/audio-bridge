@@ -2,8 +2,10 @@ $ErrorActionPreference="Stop"
 $testDir=Join-Path $PWD ("artifacts\tray\"+[guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Force $testDir | Out-Null
 $testExe=Join-Path $testDir 'TrayTest.exe'
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /define:TRAY_TEST,TEST_PROFILE /reference:System.Security.dll /win32icon:assets\AudioBridge.ico /out:"$testExe" src\*.cs artifacts\Version.cs /reference:System.Web.Extensions.dll
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /define:TRAY_TEST,TEST_PROFILE /reference:System.Security.dll /win32icon:assets\AudioBridge.ico /out:"$testExe" src\*.cs tests\TrayRestart.cs artifacts\Version.cs /reference:System.Web.Extensions.dll
 if($LASTEXITCODE){throw "compile"}
+$eventName=& $testExe test-event | Out-String
+if($eventName.Trim() -notlike 'Local\AudioBridge.Test.Quit.*'){throw 'Tray events are not isolated'}
 $profileFile=Join-Path $testDir "AudioBridge\settings.json"
 New-Item -ItemType Directory -Force (Split-Path $profileFile) | Out-Null
 '{"Port":49184,"BufferMs":20,"Sender":false}' | Set-Content $profileFile -Encoding ascii
@@ -70,4 +72,45 @@ try {
  if(!$proc.HasExited){$proc.Kill()}
 }
 'PASS: receiver status, packet validation, duplicate launch, settings, recovery and exit'
+$multi=Start-Process $testExe -ArgumentList 'receive --port 49184,49185,49186 --tray' -PassThru -WindowStyle Hidden
+try {
+ Wait-TrayText 'Multi-port tray cycle and direct selection passed'
+ Wait-TrayText '0/3 Receiving'
+ & $testExe test-packet 49186 | Out-Host
+ Wait-TrayText '1/3 Receiving'
+ & $testExe test-packet 49184 | Out-Host
+ Wait-TrayText '2/3 Receiving'
+ & $testExe quit | Out-Host
+ if(!$multi.WaitForExit(4500) -or $multi.ExitCode -ne 0){throw 'Multi-port tray quit failed'}
+ 'PASS: multi-port tray, left-click cycle, direct diagnostics, independent status and quit'
+} finally {
+ if(!$multi.HasExited){$multi.Kill()}
+}
 & "$PSScriptRoot\test-quit.ps1" -TestExe $testExe
+
+# Exercise real process replacement without using the user's settings or registry.
+New-Item -ItemType File (Join-Path $testDir 'restart.test') | Out-Null
+$restart=Start-Process $testExe -ArgumentList 'receive --port 49184,49185,49186 --tray' -PassThru -WindowStyle Hidden
+try {
+ Wait-TrayText 'Restart dialog Apply 3'
+ Wait-TrayText 'Restart dialog OK 2'
+ Wait-TrayText 'Restart ready 1'
+ if(!$restart.WaitForExit(5000) -or $restart.ExitCode -ne 0){throw 'Original process did not exit cleanly'}
+ Start-Sleep -Milliseconds 750
+ $lines=Get-Content $log
+ $ids=@($lines | Where-Object { $_ -like 'Restart PID *' } | ForEach-Object { [int]($_.Split(' ')[2]) })
+ if($ids.Count -ne 3 -or ($ids | Sort-Object -Unique).Count -ne 3 -or $ids[0] -ne $restart.Id -or
+    $lines -contains 'Unexpected settings after OK'){throw "Wrong restart sequence: $lines"}
+ $saved=Get-Content $profileFile -Raw | ConvertFrom-Json
+ if($saved.Port -ne 49184 -or $saved.Port2 -or $saved.Port3){throw 'Deleted port restored'}
+ $live=@(Get-Process TrayTest -ErrorAction SilentlyContinue | Where-Object Path -EQ $testExe)
+ if($live.Count -ne 1 -or $live[0].Id -ne $ids[2]){throw 'Wrong number of replacement processes'}
+ & $testExe test-packet 49184 | Out-Host
+ if($LASTEXITCODE){throw 'Replacement receiver unavailable'}
+ 'PASS: 3 -> 2 Apply reopens settings, 2 -> 1 OK returns to tray, saved ports, new PIDs, encrypted reception'
+} finally {
+ & $testExe quit | Out-Host
+ foreach($p in @(Get-Process TrayTest -ErrorAction SilentlyContinue | Where-Object Path -EQ $testExe)){
+    if(!$p.WaitForExit(4000)){ $p.Kill(); throw 'Restart test failed to stop' }
+ }
+}

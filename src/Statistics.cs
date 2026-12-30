@@ -253,13 +253,18 @@ partial class Program {
     string configuredBuffer;
     readonly List<KeyValuePair<string,string>> lines=new List<KeyValuePair<string,string>>();
     readonly Config config=active;
+    readonly ReceiverSlot slot;
+    AudioQuality CurrentQuality { get { return slot==null?quality:slot.Quality; } }
+    int Port { get { return slot==null?config.Port:slot.Port; } }
+    bool Current { get { return active==config && (slot==null || (receivers!=null && Array.IndexOf(receivers,slot)>=0)); } }
     readonly CopyButton copy;
     string status,endpoint,mmcss,audioDetails;
     bool copied;
     const int BufferRowHeight=22;
     bool Receiver { get { return config!=null && !config.Sender; } }
-    public StatisticsPopup():base(active==null?152:active.Sender?383:533+BufferRowHeight) {
-       AccessibleName="AudioBridge statistics";
+    public StatisticsPopup(ReceiverSlot selected=null):base(active==null?152:active.Sender?383:533+BufferRowHeight) {
+       slot=selected;
+       AccessibleName="AudioBridge statistics"+(Receiver?" UDP "+Port:"");
        copy=new CopyButton(Diagnostics,"Copy diagnostics",delegate {
           copied=true;
           refresh.Stop(); refresh.Interval=800; refresh.Start();
@@ -272,7 +277,7 @@ partial class Program {
        Controls.Add(copy);
        Snapshot();
        refresh.Tick+=delegate {
-          if(copied || active!=config) { Close(); return; }
+          if(copied || !Current) { Close(); return; }
           Snapshot(); Invalidate();
        };
        refresh.Start();
@@ -296,9 +301,9 @@ partial class Program {
        lines.Clear();
        audioDetails=null;
        mmcss=null;
-       status=TrayStatus();
+       status=TrayStatus(slot);
        endpoint="No active stream";
-       var q=quality;
+       var q=CurrentQuality;
        if(config==null || q==null) return;
        q.UpdateRate();
        mmcss=q.Mmcss;
@@ -307,7 +312,7 @@ partial class Program {
        var history=!send && config.AutoBuffer?q.AutoHistory:null;
        configuredBuffer=history!=null?"Auto ("+history.Target+" ms)":config.BufferMs+" ms";
        endpoint=send?"To "+(peer==null?config.Host+":"+config.Port:peer.ToString()):
-          (peer==null?"Listening on UDP "+config.Port:"Last sender  "+peer);
+          (peer==null?"Listening on UDP "+Port:"Last sender  "+peer);
        long total=Interlocked.Read(ref q.Total), missing=Interlocked.Read(ref q.Missing);
        Add("Mode",send?"Sender":"Receiver");
        Add("Encryption","AES-256-GCM");
@@ -347,9 +352,9 @@ partial class Program {
        text.AppendLine("Windows build: "+Microsoft.Win32.Registry.GetValue(
           @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion","CurrentBuildNumber","unknown"));
        text.AppendLine("Architecture: "+Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE"));
-       if(config!=null && active==config && quality!=null) {
+       if(config!=null && Current && CurrentQuality!=null) {
           text.AppendLine();
-          NetworkDiagnostics.Append(text,config,quality,status=="No recent packets");
+          NetworkDiagnostics.Append(text,config,CurrentQuality,status=="No recent packets",Port);
        }
        text.AppendLine();
        foreach(var line in lines)
@@ -363,7 +368,7 @@ partial class Program {
        var g=e.Graphics;
        var flags=TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis|TextFormatFlags.VerticalCenter;
        int left=Px(14),w=Width-2*left;
-       TextRenderer.DrawText(g,status,heading,new Rectangle(left,Px(32),w,Px(25)),ForeColor,flags);
+       TextRenderer.DrawText(g,Receiver?status+"  (UDP "+Port+")":status,heading,new Rectangle(left,Px(32),w,Px(25)),ForeColor,flags);
        TextRenderer.DrawText(g,endpoint,Font,new Rectangle(left,Px(57),w,Px(22)),detail,flags);
        int extra=Receiver?BufferRowHeight:0;
        if(Receiver) TextRenderer.DrawText(g,"Configured buffer  "+configuredBuffer,Font,

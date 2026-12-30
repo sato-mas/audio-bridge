@@ -4,7 +4,7 @@
 
 ## English
 
-Use this optional script to review or restrict inbound Windows Firewall rules on a trusted LAN. AudioBridge itself runs without administrator rights. Keep the same **Security Key** on both PCs. The firewall limits who can reach the receiver, while the key authenticates the connection.
+Use this optional script to review or restrict inbound Windows Firewall rules on a trusted LAN. AudioBridge itself runs without administrator rights. Keep the same **Security Key** on all participating PCs. The firewall limits who can reach the receiver, while the key authenticates the connection.
 
 | PC | Example address | Recommended inbound rules |
 | --- | --- | --- |
@@ -27,11 +27,11 @@ For all other commands, run PowerShell **as administrator** under the Windows ac
 .\AudioBridge-Firewall.ps1
 ```
 
-Check the active adapter’s profile, IPv4 address, saved role and port. Review rules marked `Managed = True`, especially `Program`, `Profile`, `Port` and `From`. Applying either role disables matching enabled local inbound allow rules **across all AudioBridge.exe paths**, including custom rules and legacy port-only rules named `AudioBridge UDP <port>`. If you need to keep any of them active, configure the rules manually.
+Check the active adapter’s profile, IPv4 address, saved role and ports. Review rules marked `Managed = True`, especially `Program`, `Profile`, `Port` and `From`. Applying either role disables matching enabled local inbound allow rules **across all AudioBridge.exe paths**, including custom rules and legacy port-only rules named `AudioBridge UDP <port>`. If you need to keep any of them active, configure the rules manually.
 
 ### 2. Apply only the role for this PC
 
-Save the correct mode and port in AudioBridge first. If saved settings exist, the role and port must match. Omitting `-Port` uses the saved port or `5000`. The script does not change your network profile.
+Save the mode and ports in AudioBridge first. Omitting `-Port` uses all active saved ports, or `5000` if no settings exist. An explicit list must include every active saved port and the role must match. The script does not change your network profile.
 
 **On the sender**, disable matching inbound allows.
 
@@ -45,13 +45,41 @@ Save the correct mode and port in AudioBridge first. If saved settings exist, th
 .\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10 -Port 5000 -Apply
 ```
 
-To allow multiple senders, pass their addresses as a comma-separated list **instead**. Pass the full list each time. Applying a new list replaces the previous one. AudioBridge does not mix multiple incoming streams. Use one sender at a time.
+#### Simultaneous playback with one receiver
+
+To receive audio from multiple senders at the same time, assign a different UDP port to each sender.
+
+Set **Destination** on every sender to the same receiver IP address. For two senders, use only the first two rows and omit the third address and port from the commands below.
+
+| Sender IP | Destination | Port |
+| --- | --- | --- |
+| `192.168.1.10` | `192.168.1.20` | `5000` |
+| `192.168.1.11` | `192.168.1.20` | `5001` |
+| `192.168.1.12` | `192.168.1.20` | `5002` |
+
+These are AudioBridge settings. **The firewall rule allows every listed sender to reach every listed port.** To enforce individual IP-to-port assignments, use separate manual rules instead. Each application replaces the previous rule, so include every intended sender IP each time.
+
+**Saved settings.** In Receiver settings, use **+** to add the ports and select **Apply**. In an administrator PowerShell window on the receiver, run the following command. Omitting `-Port` reads the saved list (`5000,5001,5002` in this example).
 
 ```powershell
-.\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10,192.168.1.11,192.168.1.12 -Port 5000 -Apply
+.\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10,192.168.1.11,192.168.1.12 -Apply
 ```
 
-Keep the **Restore file** path printed on each PC. Run the audit again and check the enabled rules against the table. Other rules or organization policies may still apply. Play audio and confirm **Receiving** on the receiver.
+**Explicit ports.** If the ports are set only on the command line, use the following rule **instead**. The script reads saved settings, not the running process's arguments. Include all required ports, including any active saved receiver ports.
+
+```powershell
+.\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10,192.168.1.11,192.168.1.12 -Port 5000,5001,5002 -Apply
+```
+
+**Optional CLI receiver.** If the tray receiver already listens on these ports, skip this step. Otherwise, after saving the shared key, open a **non-elevated** PowerShell window in the EXE folder. One process listens on all three ports and prints statistics for each.
+
+```powershell
+.\AudioBridge.exe receive --port 5000,5001,5002 --stats | Out-Host
+```
+
+#### Verify the rules and playback
+
+Keep the **Restore file** path printed on each PC. Run the audit again and check the enabled rules against your intended ports and addresses. Other rules or organization policies may still apply. Play audio and check **Receiving** for each port in the tray menu or check that the CLI packet counts increase for each stream.
 
 If **Waiting for receiver** persists, check both keys, destination, port, network profile and UDP replies. After an address change, update **Destination** if the receiver moved, or reapply the receiver rule if the sender moved. Reapply the rule after moving the receiver executable or changing its port. Avoid opening the port on Public networks.
 
@@ -79,7 +107,7 @@ AudioBridge’s `uninstall` leaves firewall rules in place. Preview the matching
 
 ## 日本語
 
-信頼できる LAN で、Windows ファイアウォールの受信許可規則を確認・制限するための任意のスクリプトです。AudioBridge 本体は管理者権限なしで動作します。ファイアウォールで接続元を絞り、両方の PC に設定した同じ **Security Key** で通信相手を認証します。
+信頼できる LAN で、Windows ファイアウォールの受信許可規則を確認・制限するための任意のスクリプトです。AudioBridge 本体は管理者権限なしで動作します。ファイアウォールで接続元を絞り、すべての PC に設定した同じ **Security Key** で通信相手を認証します。
 
 | PC | IP アドレスの例 | 推奨する受信設定 |
 | --- | --- | --- |
@@ -106,7 +134,7 @@ AudioBridge’s `uninstall` leaves firewall rules in place. Preview the matching
 
 ### 2. その PC の役割に合わせて適用する
 
-先に AudioBridge でモードとポートを保存します。保存済みの設定と指定が異なる場合は適用できません。`-Port` を省略すると保存値、未設定なら `5000` を使います。スクリプトはネットワークプロファイルを変更しません。
+先に AudioBridge でモードとポートを保存します。`-Port` を省略すると保存済みの有効な全ポート、未設定なら `5000` を使います。明示する場合は保存済みの有効な全ポートを含め、モードも一致させてください。スクリプトはネットワークプロファイルを変更しません。
 
 **送信側** では、対象の受信許可規則を無効化します。
 
@@ -120,13 +148,41 @@ AudioBridge’s `uninstall` leaves firewall rules in place. Preview the matching
 .\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10 -Port 5000 -Apply
 ```
 
-複数の送信元を許可する場合は、上のコマンドの代わりに IP アドレスをカンマで区切って指定します。**毎回、許可する IP アドレスをすべて指定してください。** 適用すると以前の一覧が置き換わります。許可した各 PC から受信できますが、複数の音声を同時にミックスする機能はないため、送信は 1 台ずつ行ってください。
+#### 1 つの Receiver で複数台の音声を同時に再生する
+
+同時に音声を受信するには、Sender ごとに異なる UDP ポートを割り当ててください。
+
+各 Sender の **Destination** には同じ受信 PC の IP アドレスを指定します。送信側が 2 台なら表の上 2 行を使い、以下のコマンドから 3 台目の IP アドレスとポートを省いてください。
+
+| 送信元 IP | Destination | Port |
+| --- | --- | --- |
+| `192.168.1.10` | `192.168.1.20` | `5000` |
+| `192.168.1.11` | `192.168.1.20` | `5001` |
+| `192.168.1.12` | `192.168.1.20` | `5002` |
+
+この表は AudioBridge 側の設定例です。**ファイアウォール規則では、指定したすべての送信元から指定したすべてのポートへの通信を許可します。** IP ごとにポートを限定する場合は、手動で規則を分けてください。適用すると以前の規則が置き換わるため、毎回、許可する送信元 IP をすべて指定します。
+
+**設定画面でポートを保存した場合**　Receiver の **＋** でポートを追加して **Apply** を押します。受信 PC の管理者 PowerShell で次を実行します。`-Port` を省略すると保存済みのポート（この例では `5000,5001,5002`）を使います。
 
 ```powershell
-.\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10,192.168.1.11,192.168.1.12 -Port 5000 -Apply
+.\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10,192.168.1.11,192.168.1.12 -Apply
 ```
 
-各 PC に表示される **Restore file** のパスを控えてください。引数なしで再度実行し、有効な規則を上の表と照合します。ほかの許可規則や組織のポリシーが適用されている場合もあります。音声を再生し、受信側が **Receiving** になることを確認します。
+**ポートを明示する場合**　CLI だけでポートを指定する場合は、上のコマンドの代わりに次を実行します。スクリプトは保存済み設定を参照し、起動中のプロセスの引数は読み取りません。保存済みの有効な受信ポートも含めて、必要なポートをすべて指定してください。
+
+```powershell
+.\AudioBridge-Firewall.ps1 -Role Receiver -SenderIP 192.168.1.10,192.168.1.11,192.168.1.12 -Port 5000,5001,5002 -Apply
+```
+
+**CLI で受信する場合（任意）**　トレイ常駐の Receiver がすでに対象ポートで待ち受けている場合は、この操作は不要です。共有キーを保存してから、EXE のフォルダーで **一般ユーザー権限** の PowerShell を開きます。次のコマンドで 1 プロセスが 3 ポートで待ち受け、ポート別の統計を表示します。
+
+```powershell
+.\AudioBridge.exe receive --port 5000,5001,5002 --stats | Out-Host
+```
+
+#### 規則と再生の確認
+
+各 PC に表示される **Restore file** のパスを控えてください。引数なしで再度実行し、有効な規則のポートと送信元が指定どおりか確認します。ほかの許可規則や組織のポリシーが適用されている場合もあります。音声を再生し、トレイメニューで各ポートが **Receiving** になるか、CLI で各ポートの受信パケット数が増えるか確認します。
 
 **Waiting for receiver** が続く場合は、両端のキー、宛先、ポート、ネットワークプロファイル、UDP 応答の許可を確認します。受信側の IP が変わったら **Destination** を更新し、送信側の IP が変わったら受信規則を再適用します。受信側の EXE を移動した場合やポートを変更した場合も再適用してください。Public ネットワークへのポート開放は避けてください。
 

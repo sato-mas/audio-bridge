@@ -35,7 +35,7 @@ static class NetworkDiagnostics {
     text.AppendLine("Network profile: "+one.Profile);
     text.AppendLine("Local IP: "+one.IP);
  }
- public static void Append(StringBuilder text,Config config,AudioQuality q,bool inactive=false) {
+ public static void Append(StringBuilder text,Config config,AudioQuality q,bool inactive=false,int port=0) {
     var peer=q.Peer;
     IPAddress remote=config.Sender?q.Destination:(peer==null?null:peer.Address);
     if(config.Sender && remote==null) IPAddress.TryParse(config.Host,out remote);
@@ -75,7 +75,7 @@ static class NetworkDiagnostics {
     if(adapters.Count==0 && local!=null) adapters.Add(new Adapter(Unknown,Unknown,local,-1));
     AppendAdapters(text,adapters);
     if(config.Sender) text.AppendLine("Destination IP: "+Address(remote));
-    text.AppendLine((config.Sender?"Destination port: ":"Listening port: ")+config.Port);
+    text.AppendLine((config.Sender?"Destination port: ":"Listening port: ")+(port==0?config.Port:port));
     if(!config.Sender) text.AppendLine("Last sender IP: "+(remote==null?"\u2014":Address(remote)));
     text.AppendLine("Device selection: "+(string.IsNullOrEmpty(config.DeviceId)?"Default":"Specific"));
     int peak=q.AudioPeak;

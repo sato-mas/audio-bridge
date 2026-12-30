@@ -13,7 +13,20 @@ public class Config {
  public bool Sender;
  public bool AutoBuffer=true;
  public int Port=5000, BufferMs=20;
+ // Port stays the active port for older versions and firewall audits.
+ public int OtherPort,Port2,Port3;
  public string Host,DeviceId,ProtectedKey;
+ public bool MultipleReceivers() { return !Sender && (Port2!=0 || Port3!=0); }
+ public void RestoreOtherMode(Config saved) {
+    if(saved==null) return;
+    OtherPort=saved.Sender==Sender && saved.OtherPort!=0?saved.OtherPort:saved.Port;
+    if(Sender) {
+       Port2=saved.Port2;
+       Port3=saved.Port3;
+       BufferMs=saved.BufferMs;
+       AutoBuffer=saved.AutoBuffer;
+    } else Host=saved.Host;
+ }
  const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
 #if TEST_PROFILE
  static readonly string FileName=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"AudioBridge","settings.json");
@@ -26,6 +39,11 @@ public class Config {
  public void Validate() {
     if(Port<1 || Port>65535 || BufferMs<5 || BufferMs>500)
        throw new ArgumentException("Port must be 1-65535 and buffer must be 5-500 ms.");
+    int first=Sender && OtherPort!=0?OtherPort:Port;
+    foreach(int value in new[]{OtherPort,Port2,Port3})
+       if(value<0 || value>65535) throw new ArgumentException("Port must be 1-65535.");
+    if(Port2==first || Port3==first || (Port2!=0 && Port2==Port3))
+       throw new ArgumentException("Use a different UDP port for each receiver.");
     if(Sender && (string.IsNullOrWhiteSpace(Host) || Uri.CheckHostName(Host)==UriHostNameType.Unknown || Uri.CheckHostName(Host)==UriHostNameType.IPv6))
        throw new ArgumentException("Enter an IPv4 address or host name for Destination.");
  }
@@ -52,7 +70,11 @@ public class Config {
     foreach(string name in new[]{"Host","DeviceId","ProtectedKey"})
        if(fields.ContainsKey(name) && fields[name]!=null && !(fields[name] is string))
           throw new ArgumentException();
+    foreach(string name in new[]{"OtherPort","Port2","Port3"})
+       if(fields.ContainsKey(name) && !(fields[name] is int)) throw new ArgumentException();
     var c=json.ConvertToType<Config>(fields);
+    // Earlier dev builds allowed removing the middle row. Keep its successor's UDP port.
+    if(c.Port2==0 && c.Port3!=0) { c.Port2=c.Port3; c.Port3=0; }
     // Pre-1.6 settings always used the saved fixed buffer.
     if(!fields.ContainsKey("AutoBuffer")) c.AutoBuffer=false;
     c.Validate();
@@ -72,7 +94,13 @@ public class Config {
     }
  }
  public void SaveKeyOnly() { Persist(null); }
- public void Save(bool startup) { Persist(startup); }
+ public void Save(bool startup) {
+#if TEST_PROFILE
+    Persist(null); // Never change the user's startup registration in tray tests.
+#else
+    Persist(startup);
+#endif
+ }
  static void CommitFile(string temp) {
     if(!File.Exists(FileName)) { File.Move(temp,FileName); return; }
     for(int attempt=0;;attempt++) {
@@ -188,6 +216,13 @@ partial class Program {
     readonly TextBox securityKey=new TextBox {UseSystemPasswordChar=true,AccessibleName="Security Key"};
     readonly TextBox destination=new TextBox();
     readonly NumericUpDown port=new NumericUpDown {Minimum=1,Maximum=65535};
+    readonly NumericUpDown[] inputs=new NumericUpDown[3];
+    readonly Label[] portLabels=new Label[3];
+    readonly PictureBox[] badges=new PictureBox[3];
+    readonly ActionButton[] portActions=new ActionButton[3];
+    int portCount;
+    Label destinationLabel,deviceLabel,bufferLabel,keyLabel;
+    int otherPort,deviceShift,footerShift;
     readonly NumericUpDown buffer=new NumericUpDown {Minimum=5,Maximum=500};
     readonly CheckBox autoBuffer=new CheckBox {Text="Auto",AccessibleName="Automatic receive buffer"};
     readonly CheckBox startup=new CheckBox {Text="Start with Windows"};
@@ -208,6 +243,56 @@ partial class Program {
     void AddDevice(string name,string key) {
        ids.Add(key); device.Items.Add(name);
        device.DropDownWidth=Math.Max(device.DropDownWidth,Math.Min(800,TextRenderer.MeasureText(name,Font).Width+40));
+    }
+    void ChangePort(int row) {
+       bool add=row==0;
+       if(sender.Checked || (add?portCount>=inputs.Length:row!=portCount-1)) return;
+       if(add) {
+          int candidate=(int)port.Value;
+          do { candidate=candidate==65535?1:candidate+1; }
+          while(portCount==2 && inputs[1].Value==candidate);
+          inputs[portCount].Value=candidate;
+          portCount++;
+       } else portCount--;
+       LayoutMode();
+       if(add) inputs[portCount-1].Focus(); else portActions[0].Focus();
+    }
+    void LayoutMode() {
+       SuspendLayout();
+       bool send=sender.Checked;
+       destination.Visible=destinationLabel.Visible=send;
+       buffer.Visible=autoBuffer.Visible=bufferLabel.Visible=!send;
+       autoBuffer.Enabled=!send;
+       buffer.Enabled=!send && !autoBuffer.Checked;
+       int step=(int)Math.Round(46.0*sender.Width/114);
+       int row=send?1:0;
+       for(int i=0;i<3;i++) {
+          bool visible=i==0 || (!send && i<portCount);
+          inputs[i].Visible=portLabels[i].Visible=visible;
+          badges[i].Visible=visible && !send;
+          portActions[i].Visible=visible && !send;
+          portActions[i].Enabled=i==0?portCount<inputs.Length:i==portCount-1;
+          if(!visible) continue;
+          int offset=step*row++;
+          inputs[i].Top=destination.Top+offset;
+          portLabels[i].Top=destinationLabel.Top+offset;
+          portActions[i].Top=portLabels[i].Top;
+          portLabels[i].Left=send?destinationLabel.Left:badges[i].Right+5;
+          badges[i].Top=portLabels[i].Top+(portLabels[i].Height-badges[i].Height)/2;
+       }
+       // Move complete cards, retaining the DPI-scaled positions of child controls.
+       int nextDevice=row-2, nextFooter=nextDevice-(send?1:0);
+       bool footer=false;
+       foreach(Control c in Controls) {
+          if(c==keyLabel) footer=true;
+          if(footer) c.Top+=(nextFooter-footerShift)*step;
+          else if(c==deviceLabel || c==device || c==bufferLabel || c==buffer || c==autoBuffer)
+             c.Top+=(nextDevice-deviceShift)*step;
+       }
+       ClientSize=new Size(ClientSize.Width,ClientSize.Height+(nextFooter-footerShift)*step);
+       deviceShift=nextDevice; footerShift=nextFooter;
+       ResumeLayout(true);
+       Invalidate(true);
     }
     public Settings(Config c,Icon icon,Action<System.Diagnostics.ProcessStartInfo> launch=null) {
        SuspendLayout();
@@ -241,32 +326,40 @@ partial class Program {
        if(row==0) addresses.Controls.Add(new Label {Text="Not connected",AutoSize=true,Top=5});
        addresses.Height=Math.Max(34,Math.Min(102,row));
        int y=addresses.Bottom+40;
-       Caption("Destination",y); Put(destination,156,y+4,330,28); destination.Text=c.Host;
-       y+=46; Caption("Port",y); Put(port,156,y+4,114,28); port.Value=c.Port;
-       y+=66; Caption("Device",y); Put(device,154,y,334,28);
+       destinationLabel=Caption("Destination",y); Put(destination,156,y+4,330,28); destination.Text=c.Host;
+       otherPort=c.OtherPort==0?c.Port:c.OtherPort;
+       y+=46;
+       int[] values={c.Port,c.Port2,c.Port3};
+       portCount=c.Port3!=0?3:c.Port2!=0?2:1;
+       for(int i=0;i<3;i++) {
+          badges[i]=Put(new PictureBox {Image=PortIcon(i+1),SizeMode=PictureBoxSizeMode.Zoom},22,y,21,21);
+          portLabels[i]=Caption("Port",y);
+          portLabels[i].Width=90;
+          inputs[i]=Put(i==0?port:new NumericUpDown {Minimum=1,Maximum=65535},156,y+4,114,28);
+          inputs[i].AccessibleName="Port "+(i+1);
+          inputs[i].Value=Math.Max(1,values[i]);
+          int index=i;
+          string action=i==0?"Add port":"Remove port "+(i+1);
+          portActions[i]=Put(new ActionButton {Text=i==0?"+":"\u2212",AccessibleName=action},458,y,32,28);
+          tips.SetToolTip(portActions[i],action);
+          portActions[i].Click+=delegate { ChangePort(index); };
+       }
+       y+=66; deviceLabel=Caption("Device",y); Put(device,154,y,334,28);
        AddDevice("Default Device",null);
        try { Enumerate((Devices)new Enumerator(),AddDevice); }
        catch(System.Runtime.InteropServices.COMException ex) { tips.SetToolTip(device,ex.Message); }
        if(!ids.Contains(c.DeviceId)) AddDevice("Unavailable: "+c.DeviceId,c.DeviceId);
        device.SelectedIndex=ids.IndexOf(c.DeviceId);
        y+=46;
-       var caption=Caption("Buffer (ms)",y);
+       bufferLabel=Caption("Buffer (ms)",y);
        Put(buffer,156,y+4,114,28); buffer.Value=c.BufferMs;
        Put(autoBuffer,290,y,100,28); autoBuffer.Checked=c.AutoBuffer;
        tips.SetToolTip(autoBuffer,"Automatically adjust the receive buffer from 10 to 80 ms.\nTurn off Auto to use your manual value.");
        const string advice="Suggested starting buffer size:\nWired LAN: 10 ms\nWi-Fi on either PC: 40-60 ms\n\nIncrease the buffer if audio drops out.";
-       tips.SetToolTip(buffer,advice); tips.SetToolTip(caption,advice);
-       EventHandler updateMode=delegate {
-          destination.Enabled=sender.Checked;
-          autoBuffer.Enabled=!sender.Checked;
-          buffer.Enabled=!sender.Checked && !autoBuffer.Checked;
-       };
-       sender.CheckedChanged+=updateMode;
-       autoBuffer.CheckedChanged+=updateMode;
+       tips.SetToolTip(buffer,advice); tips.SetToolTip(bufferLabel,advice);
        sender.Checked=c.Sender; receiver.Checked=!c.Sender;
-       updateMode(null,EventArgs.Empty);
        y+=66;
-       Caption("Security Key",y);
+       keyLabel=Caption("Security Key",y);
        Put(securityKey,156,y+4,222,28);
        byte[] saved=BridgeKey.Read(c.ProtectedKey);
        if(saved!=null) securityKey.Text=Convert.ToBase64String(saved);
@@ -314,26 +407,39 @@ partial class Program {
        var cancel=Put(new ActionButton {Text="Cancel",DialogResult=DialogResult.Cancel},404,y,90,34);
        ok.Primary=true;
        AcceptButton=ok; CancelButton=cancel;
-       apply.Click+=delegate { Commit(); };
-       ok.Click+=delegate { if(Commit()) DialogResult=DialogResult.OK; };
+       apply.Click+=delegate { Commit(true); };
+       ok.Click+=delegate { Commit(false); };
        ClientSize=new Size(518,y+54);
        InitTheme(addresses);
+       sender.CheckedChanged+=delegate {
+          int old=(int)port.Value;
+          port.Value=otherPort;
+          otherPort=old;
+          LayoutMode();
+       };
+       autoBuffer.CheckedChanged+=delegate { buffer.Enabled=!sender.Checked && !autoBuffer.Checked; };
+       LayoutMode();
        ResumeLayout(true);
     }
-    bool Commit() {
+    public bool RestartRequired { get; private set; }
+    public bool ReopenSettings { get; private set; }
+    void Commit(bool keepOpen) {
        try {
-          var next=new Config {Sender=sender.Checked,Host=destination.Text.Trim(),Port=(int)port.Value,
+          var next=new Config {Sender=sender.Checked,Host=destination.Text.Trim(),Port=(int)port.Value,OtherPort=otherPort,
+                               Port2=portCount>=2?(int)inputs[1].Value:0,Port3=portCount>=3?(int)inputs[2].Value:0,
                                DeviceId=ids[device.SelectedIndex],BufferMs=(int)buffer.Value,AutoBuffer=autoBuffer.Checked,ProtectedKey=BridgeKey.Protect(securityKey.Text)};
-          next.Validate();
-          ApplyConfig(next,startup.Checked);
-          return true;
+          RestartRequired=ApplyConfig(next,startup.Checked);
+          ReopenSettings=keepOpen;
+          if(!keepOpen || RestartRequired) DialogResult=DialogResult.OK;
        } catch(Exception e) {
           MessageBox.Show(this,e.Message,"AudioBridge",MessageBoxButtons.OK,MessageBoxIcon.Warning);
-          return false;
        }
     }
     protected override void Dispose(bool disposing) {
-       if(disposing) tips.Dispose();
+       if(disposing) {
+          tips.Dispose();
+          foreach(var badge in badges) if(badge!=null && badge.Image!=null) { badge.Image.Dispose(); badge.Image=null; }
+       }
        base.Dispose(disposing);
     }
  }

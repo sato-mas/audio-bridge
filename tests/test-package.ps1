@@ -35,6 +35,14 @@ try {
         (Get-Item $exe).VersionInfo.ProductVersion -cne $version.Substring(1)) {
         throw "Version mismatch in $name"
     }
+    $helpText = & $exe --help | Out-String
+    if ($LASTEXITCODE -or !$helpText.StartsWith("AudioBridge $version") -or
+        !$helpText.Contains('receive --port 5000,5001,5002') -or
+        !$helpText.Contains('--buffer-ms auto') -or !$helpText.Contains('--buffer-ms 20')) {
+        throw "Missing streaming help in $name"
+    }
+    $aliasText = & $exe help | Out-String
+    if ($LASTEXITCODE -or $aliasText -cne $helpText) { throw "Inconsistent help in $name" }
     $license = & $exe --license | Out-String
     if ($LASTEXITCODE -or $license.Trim().Replace([string][char]13,'') -cne (Get-Content LICENSE -Raw).Trim().Replace([string][char]13,'')) {
         throw "Embedded license mismatch in $name"

@@ -9,7 +9,8 @@ try {
   $sample | Set-Content "$dir\Settings.cs"
   (Get-Content src\Program.cs -Raw).Replace('static int Main(string[] args)', 'static int Original(string[] args)') | Set-Content "$dir\Program.cs"
   (Get-Content tests/TestSettings.cs -Raw).Replace('static int TestSettings()', 'static int Main()') | Set-Content "$dir\Test.cs"
-  & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /out:"$dir\Test.exe" src\Wasapi.cs src\SecureAudio.cs src\BridgeKey.cs /reference:System.Security.dll "$dir\Program.cs" src\Tray.cs src\Sharing.cs src\Statistics.cs src\NetworkDiagnostics.cs src\Theme.cs "$dir\Settings.cs" "$dir\Test.cs" artifacts\Version.cs /reference:System.Web.Extensions.dll
+  (Get-Content src\Tray.cs -Raw).Replace('ExtractIconEx(Application.ExecutablePath,','ExtractIconEx(System.IO.Path.GetFullPath(@"dist\x64\AudioBridge.exe"),') | Set-Content "$dir\Tray.cs"
+  & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /out:"$dir\Test.exe" src\Wasapi.cs src\Receivers.cs src\SecureAudio.cs src\BridgeKey.cs /reference:System.Security.dll "$dir\Program.cs" "$dir\Tray.cs" src\Sharing.cs src\Statistics.cs src\NetworkDiagnostics.cs src\Theme.cs "$dir\Settings.cs" "$dir\Test.cs" artifacts\Version.cs /reference:System.Web.Extensions.dll
   if($LASTEXITCODE){throw "compile"}
   & "$dir\Test.exe"
   if($LASTEXITCODE){throw "test failed"}

@@ -17,7 +17,6 @@ partial class Program {
  [DllImport("avrt.dll",SetLastError=true)]
  static extern bool AvRevertMmThreadCharacteristics(IntPtr handle);
  static volatile bool quit;
- static Devices devices;
  static string id;
  static int delay=20;
  static bool diagnostic, showStats;
@@ -41,14 +40,14 @@ partial class Program {
     }
  }
  [DllImport("ole32.dll")] static extern int PropVariantClear(ref Variant v);
- static Device Select() {
+ static Device Select(Devices devices) {
     Device d;
     if(id==null) devices.GetDefaultAudioEndpoint(0,1,out d);
     else devices.GetDevice(id,out d);
     return d;
  }
  static string Id(Device d) { string s; d.GetId(out s); return s; }
- static void List() { Enumerate(devices,delegate(string name,string key){Console.WriteLine("{0}\n  {1}",name,key);}); }
+ static void List() { Enumerate((Devices)new Enumerator(),delegate(string name,string key){Console.WriteLine("{0}\n  {1}",name,key);}); }
  static void Enumerate(Devices source,Action<string,string> add) {
     Collection list; int count;
     source.EnumAudioEndpoints(0,1,out list);
@@ -69,7 +68,9 @@ partial class Program {
     stream.Send(udp,data,length);
     if(stream.Packets!=before) Interlocked.Exchange(ref lastPacket,Stopwatch.GetTimestamp());
  }
- static void Run(bool send, UdpClient udp, bool probe, int generation=0,byte[] secret=null,bool autoBuffer=false) {
+ static void Run(bool send, UdpClient udp, bool probe, int generation=0,byte[] secret=null,bool autoBuffer=false,ReceiverSlot slot=null) {
+    string prefix=slot==null?"":slot.Prefix;
+    AudioQuality quality=slot==null?Program.quality:slot.Quality;
     bool fineTimer=timeBeginPeriod(1)==0;
     IntPtr mmcss=IntPtr.Zero;
     try {
@@ -79,10 +80,13 @@ partial class Program {
           mmcss=AvSetMmThreadCharacteristics("Audio",ref index);
           string state=mmcss==IntPtr.Zero?"Unavailable (Win32 "+Marshal.GetLastWin32Error()+")":"Audio";
           if(quality!=null) quality.Mmcss=state;
-          if(showStats) Console.WriteLine((send?"Sender":"Receiver")+" MMCSS: "+state);
+          if(showStats) Console.WriteLine(prefix+(send?"Sender":"Receiver")+" MMCSS: "+state);
        }
-       using(var channel=probe?null:new SecureAudio(secret,send,quality))
-          RunAudio(send,udp,probe,generation,channel,autoBuffer);
+       Devices devices=(Devices)new Enumerator();
+       try {
+          using(var channel=probe?null:new SecureAudio(secret,send,quality))
+             RunAudio(send,udp,probe,generation,channel,autoBuffer,devices,slot);
+       } finally { Marshal.ReleaseComObject(devices); }
     }
     finally {
        if(mmcss!=IntPtr.Zero) AvRevertMmThreadCharacteristics(mmcss);
@@ -90,15 +94,18 @@ partial class Program {
        if(fineTimer) timeEndPeriod(1);
     }
  }
- static void RunAudio(bool send,UdpClient udp,bool probe,int generation,SecureAudio channel,bool autoBuffer) {
-    Device dev=Select();
+ static void RunAudio(bool send,UdpClient udp,bool probe,int generation,SecureAudio channel,bool autoBuffer,Devices devices,ReceiverSlot slot) {
+    string prefix=slot==null?"":slot.Prefix;
+    AudioQuality quality=slot==null?Program.quality:slot.Quality;
+    Device dev=Select(devices);
     string current=Id(dev);
     Client c=null; object service=null, sessionControl=null;
     try {
        Guid iid=typeof(Client).GUID;
        dev.Activate(ref iid,23,IntPtr.Zero,out c);
        Format f=new Format {tag=1,channels=2,rate=48000,bytes=192000,align=4,bits=16};
-       c.Initialize(0,0x88000000u | (send?0x20000u:0),300000,0,ref f,IntPtr.Zero);
+       Guid sessionId=slot==null?Guid.Empty:slot.SessionId;
+       c.Initialize(0,0x88000000u | (send?0x20000u:0),300000,0,ref f,ref sessionId);
        int capacity; c.Size(out capacity);
        iid=(send?typeof(Capture):typeof(Render)).GUID;
        c.Service(ref iid,out service);
@@ -111,17 +118,28 @@ partial class Program {
              iid=typeof(AudioSession).GUID;
              c.Service(ref iid,out sessionControl);
              AudioSession session=(AudioSession)sessionControl;
-             session.SetDisplayName("AudioBridge",IntPtr.Zero);
-             session.SetIconPath(typeof(Program).Assembly.Location+",0",IntPtr.Zero);
+             session.SetDisplayName(slot==null?"AudioBridge":slot.Name,IntPtr.Zero);
+             session.SetIconPath(typeof(Program).Assembly.Location+","+(slot==null?0:slot.Number),IntPtr.Zero);
+             if(slot!=null) {
+                Guid groupId=slot.GroupId;
+                session.SetGroupingParam(ref groupId,IntPtr.Zero);
+             }
+             if(slot!=null && showStats) {
+                Guid group; string name,path;
+                session.GetGroupingParam(out group);
+                session.GetDisplayName(out name);
+                session.GetIconPath(out path);
+                Console.WriteLine(prefix+"Mixer: "+name+", group="+group+", icon="+path.Substring(path.LastIndexOf(',')+1));
+             }
              if(probe) {
                 string path; session.GetIconPath(out path);
                 Console.WriteLine("Mixer icon: "+path);
              }
-          } catch(COMException e) { Console.Error.WriteLine("Mixer: "+e.Message); }
+          } catch(COMException e) { Console.Error.WriteLine(prefix+"Mixer: "+e.Message); }
        }
        c.Start();
-       retrying=false;
-       Console.WriteLine("{0} {1}, WASAPI buffer {2} frames",send?"Capture":"Render",current,capacity);
+       if(slot==null) retrying=false; else slot.Retrying=false;
+       Console.WriteLine(prefix+"{0} {1}, WASAPI buffer {2} frames",send?"Capture":"Render",current,capacity);
        Stopwatch timer=Stopwatch.StartNew();
        Stopwatch total=Stopwatch.StartNew();
        int peak=0, sample=0;
@@ -171,9 +189,12 @@ partial class Program {
                 if(quality!=null) quality.UdpCompleted(start);
                 channel.Receive(udp,datagram,peer,stream);
              }
-             if(!probe && channel.Failed) ReportAuthFailure(channel);
+             if(!probe && channel.Failed) ReportAuthFailure(channel,slot);
              if(quality!=null && sessions!=quality.Sessions) peak=0;
-             if(stream.Packets!=before) Interlocked.Exchange(ref lastPacket,Stopwatch.GetTimestamp());
+             if(stream.Packets!=before) {
+                if(slot==null) Interlocked.Exchange(ref lastPacket,Stopwatch.GetTimestamp());
+                else Interlocked.Exchange(ref slot.LastPacket,Stopwatch.GetTimestamp());
+             }
              c.Padding(out n);
              n=Math.Min(capacity,720)-n;
              if(n>0) {
@@ -199,12 +220,12 @@ partial class Program {
           if(timer.ElapsedMilliseconds>=1000) {
              if(quality!=null) quality.AudioPeak=peak;
              if(quality!=null && !send) quality.PublishPlayback();
-             if(showStats) Console.WriteLine("{0} packets={1} peak={2}/32768 {3}",send?"TX":"RX",stream.Packets,peak,send?udp.Client.RemoteEndPoint.ToString():peer.ToString()+stream.Stats);
+             if(showStats) Console.WriteLine(prefix+"{0} packets={1} peak={2}/32768 {3}",send?"TX":"RX",stream.Packets,peak,send?udp.Client.RemoteEndPoint.ToString():peer.ToString()+stream.Stats);
              stream.Packets=0; peak=0;
              if(diagnostic && total.ElapsedMilliseconds>=2000) break;
              timer.Restart();
              if(id==null) {
-                Device active=Select();
+                Device active=Select(devices);
                 try { if(Id(active)!=current) break; }
                 finally { Marshal.ReleaseComObject(active); }
              }
@@ -219,11 +240,13 @@ partial class Program {
        Marshal.ReleaseComObject(dev);
     }
  }
- static void ReportAuthFailure(SecureAudio channel) {
+ static void ReportAuthFailure(SecureAudio channel,ReceiverSlot slot=null) {
     channel.Failed=false;
     long now=Stopwatch.GetTimestamp();
-    if(now-Interlocked.Read(ref lastFailure)>Stopwatch.Frequency) Console.Error.WriteLine("Authentication failed.");
-    Interlocked.Exchange(ref lastFailure,now);
+    if(now-(slot==null?Interlocked.Read(ref lastFailure):slot.LastFailure)>Stopwatch.Frequency)
+       Console.Error.WriteLine((slot==null?"":slot.Prefix)+"Authentication failed.");
+    if(slot==null) Interlocked.Exchange(ref lastFailure,now);
+    else Interlocked.Exchange(ref slot.LastFailure,now);
  }
  static volatile bool retrying;
  static int restartGeneration;
@@ -238,23 +261,32 @@ partial class Program {
     }
  }
  // The audio worker owns the socket. Notifications only request a new stream.
- static void StreamAudio(Config config,UdpClient first) {
+ static void StreamAudio(Config config,UdpClient first,ReceiverSlot slot=null) {
+    string prefix=slot==null?"":slot.Prefix;
+    AudioQuality quality=slot==null?Program.quality:slot.Quality;
     byte[] secret=BridgeKey.Read(config.ProtectedKey);
     if(secret==null) throw new InvalidOperationException(BridgeKey.Missing);
-    NetworkChange.NetworkAddressChanged+=NetworkChanged;
-    SystemEvents.PowerModeChanged+=PowerChanged;
+    if(slot==null) {
+       NetworkChange.NetworkAddressChanged+=NetworkChanged;
+       SystemEvents.PowerModeChanged+=PowerChanged;
+    }
     try {
        while(!quit) {
           int generation=Volatile.Read(ref restartGeneration);
-          Interlocked.Exchange(ref lastPacket,0);
-          Interlocked.Exchange(ref lastFailure,0);
-          waitingForPeer=config.Sender;
+          if(slot==null) {
+             Interlocked.Exchange(ref lastPacket,0);
+             Interlocked.Exchange(ref lastFailure,0);
+             waitingForPeer=config.Sender;
+          } else {
+             Interlocked.Exchange(ref slot.LastPacket,0);
+             Interlocked.Exchange(ref slot.LastFailure,0);
+          }
           if(quality!=null) {
              quality.ClearStream();
              quality.LocalAddress=quality.Destination=null;
           }
           try {
-             using(var udp=first??new UdpClient(config.Sender?0:config.Port)) {
+             using(var udp=first??new UdpClient(slot!=null?slot.Port:config.Sender?0:config.Port)) {
                 first=null;
                 if(config.Sender) {
                    udp.Connect(config.Host,config.Port);
@@ -263,25 +295,25 @@ partial class Program {
                       quality.Destination=((IPEndPoint)udp.Client.RemoteEndPoint).Address;
                    }
                 }
-                devices=(Devices)new Enumerator();
-                try { Run(config.Sender,udp,false,generation,secret,!config.Sender && config.AutoBuffer); }
-                finally { Marshal.ReleaseComObject(devices); devices=null; }
+                Run(config.Sender,udp,false,generation,secret,!config.Sender && config.AutoBuffer,slot);
              }
-             retrying=true;
+             if(slot==null) retrying=true; else slot.Retrying=true;
              continue;
           } catch(COMException e) {
-             Console.Error.WriteLine("WASAPI 0x{0:X}: {1}. Retrying...",e.ErrorCode,e.Message);
+             Console.Error.WriteLine(prefix+"WASAPI 0x{0:X}: {1}. Retrying...",e.ErrorCode,e.Message);
           } catch(SocketException e) {
              if(config.Sender && quality!=null) quality.SocketErrors++;
-             Console.Error.WriteLine("UDP {0}: {1}. Retrying...",e.SocketErrorCode,e.Message);
+             Console.Error.WriteLine(prefix+"UDP {0}: {1}. Retrying...",e.SocketErrorCode,e.Message);
           }
-          retrying=true;
+          if(slot==null) retrying=true; else slot.Retrying=true;
           for(int i=0;i<15 && !quit && generation==Volatile.Read(ref restartGeneration);i++) Thread.Sleep(100);
        }
     } finally {
        Array.Clear(secret,0,secret.Length);
-       SystemEvents.PowerModeChanged-=PowerChanged;
-       NetworkChange.NetworkAddressChanged-=NetworkChanged;
+       if(slot==null) {
+          SystemEvents.PowerModeChanged-=PowerChanged;
+          NetworkChange.NetworkAddressChanged-=NetworkChanged;
+       }
        if(first!=null) first.Dispose();
     }
  }
@@ -303,8 +335,13 @@ partial class Program {
  }
  static string QuitName {
     get {
+#if TEST_PROFILE
+       // Shared by child processes of this test build, including tray replacements.
+       return @"Local\AudioBridge.Test.Quit."+typeof(Program).Module.ModuleVersionId;
+#else
        using(var user=System.Security.Principal.WindowsIdentity.GetCurrent())
           return @"Local\AudioBridge.Quit."+user.User.Value;
+#endif
     }
  }
  static int RequestQuit() {
@@ -350,6 +387,50 @@ partial class Program {
     } catch(System.IO.IOException) { }
       catch(InvalidOperationException) { }
  }
+ static void PrintHelp() {
+    Console.WriteLine("AudioBridge "+BuildInfo.Version);
+    Console.WriteLine(@"
+Usage
+  AudioBridge.exe                         Start in the tray with saved settings
+  AudioBridge.exe send --host ADDRESS [options]
+  AudioBridge.exe receive [options]
+  AudioBridge.exe key generate|copy|set|status
+
+Streaming options
+  --host ADDRESS    Receiver IPv4 address or host name (required for send)
+  --port PORT       One UDP port for send or receive (1-65535, default 5000).
+  --port P1,P2,P3   Receive on two or three distinct ports, one per sender.
+  --buffer-ms auto  Adjust each receive buffer independently (default).
+  --buffer-ms N     Use a fixed 5-500 ms buffer for all receive ports.
+  --device ID       Use this playback device instead of the Windows default.
+  --stats           Print statistics every second. Cannot be used with --tray.
+  --tray            Run in the tray. If already running, open Settings instead.
+
+Security Key
+  Both modes require the same saved key on all PCs. Run key generate and
+  key copy on one PC, then key set on each other PC. Paste at the prompt.
+  Use key status to check the saved key. Restart streams after key changes.
+
+Other commands
+  devices           List playback devices and IDs.
+  check             Play a test tone and check local audio transfer.
+  probe             Test capture and playback devices briefly.
+  test              Run audio and UDP self-tests.
+  quit              Stop all your AudioBridge instances in this session.
+  uninstall         Confirm stopping AudioBridge and removing settings,
+                    the key and startup registration. Alias: --uninstall.
+                    The EXE and firewall rules remain.
+  --version         Show the version.
+  --license         Show the license.
+  --help, help      Show this help.
+
+PowerShell examples (choose one per instance)
+  .\AudioBridge.exe send --host 192.168.1.20 --port 5000 --tray
+  .\AudioBridge.exe receive --port 5000,5001,5002 --stats | Out-Host
+  .\AudioBridge.exe receive --buffer-ms 20 --tray
+
+When prompted, press Q to stop just that console stream.");
+ }
  [STAThread]
  static int Main(string[] args) {
     bool uninstall=args.Length==1 && (args[0]=="uninstall" || args[0]=="--uninstall");
@@ -368,11 +449,12 @@ partial class Program {
        if(args[0]=="test"){ StreamBuffer.Test(); return 0; }
        string cmd=args[0];
 #if TRAY_TEST
+       if(cmd=="test-event"){ Console.WriteLine(QuitName); return 0; }
        if(cmd=="test-packet"){
           var c=Config.Load();
           using(var tx=new UdpClient())
           using(var channel=new SecureAudio(BridgeKey.Read(c.ProtectedKey),true)){
-             tx.Connect(IPAddress.Loopback,c.Port);
+             tx.Connect(IPAddress.Loopback,args.Length==2?int.Parse(args[1]):c.Port);
              if(!SpinWait.SpinUntil(delegate{channel.Poll(tx);return channel.Ready;},2000)) return 1;
              new StreamBuffer(20,channel).Send(tx,new byte[Packet],Packet);
           }
@@ -380,25 +462,23 @@ partial class Program {
        }
 #endif
        if(cmd=="key") return BridgeKey.Command(args);
-       if(cmd=="devices" || cmd=="check" || cmd=="probe") devices=(Devices)new Enumerator();
        if(cmd=="devices"){ List(); return 0; }
        if(cmd=="check"){ CheckAudio(); return 0; }
        if(cmd=="probe"){ Run(true,null,true); Run(false,null,true); return 0; }
 
        bool send=cmd=="send";
        if(!send && cmd!="receive") {
-          Console.WriteLine("AudioBridge key generate|set|copy|status | --license | --version | uninstall | quit | devices | check | probe | test | send --host IP [--port 5000] [--device ID] [--stats | --tray] | receive [--port 5000] [--buffer-ms 5-500|auto] [--device ID] [--stats | --tray]");
-          Console.WriteLine("Receiver buffer defaults to auto. Use --buffer-ms 20 for a fixed 20 ms buffer.");
+          PrintHelp();
           return cmd=="help"||cmd=="--help"?0:1;
        }
        bool tray=false,autoBuffer=!send;
-       int port=5000; string host=null;
+       int[] ports={5000}; string host=null;
        for(int i=1;i<args.Length;i++) {
           if(args[i]=="--tray") { tray=true; continue; }
           if(args[i]=="--stats") { showStats=true; continue; }
           if(i+1>=args.Length) throw new ArgumentException("Missing value: "+args[i]);
           string v=args[i+1];
-          if(args[i]=="--port") port=int.Parse(v);
+          if(args[i]=="--port") ports=ParsePorts(v,send);
           else if(args[i]=="--device") id=v;
           else if(send && args[i]=="--host") host=v;
           else if(!send && args[i]=="--buffer-ms") {
@@ -408,31 +488,36 @@ partial class Program {
           else throw new ArgumentException("Unknown option: "+args[i]);
           i++;
        }
-       if(port<1||port>65535||delay<5||delay>500||(send && string.IsNullOrWhiteSpace(host))) throw new ArgumentException("Check host, port (1-65535), buffer (5-500 ms)");
+       int port=ports[0];
+       if(delay<5||delay>500||(send && string.IsNullOrWhiteSpace(host))) throw new ArgumentException("Check host, port (1-65535), buffer (5-500 ms)");
        if(tray && showStats) throw new ArgumentException("--stats requires console mode. Remove --tray or --stats.");
 
        var config=new Config {Sender=send,Host=host,Port=port,DeviceId=id,BufferMs=delay,AutoBuffer=autoBuffer};
+       if(ports.Length>1) config.Port2=ports[1];
+       if(ports.Length>2) config.Port3=ports[2];
        config.Validate();
        var saved=Config.Load();
        if(autoBuffer && saved!=null) config.BufferMs=saved.BufferMs;
        config.ProtectedKey=saved==null?null:saved.ProtectedKey;
        if(BridgeKey.Read(config.ProtectedKey)==null) throw new InvalidOperationException(BridgeKey.Missing);
        if(tray) {
+          config.RestoreOtherMode(saved);
           RunTray(config);
           return 0;
        }
        using(var stop=ListenForQuit())
-       using(UdpClient udp=new UdpClient(send?0:port)) {
+       using(UdpClient udp=ports.Length>1?null:new UdpClient(send?0:port)) {
           if(attached) Console.CancelKeyPress+=(s,e)=>{ e.Cancel=true; quit=true; };
           // A GUI executable may already have returned the interactive prompt.
           // Read terminal keys only with a waiting output pipeline.
           bool keys=GetFileType(GetStdHandle(-10))==3 ||
                     (attached && !Console.IsInputRedirected && GetFileType(GetStdHandle(-11))==3);
-          Console.WriteLine("UDP {0}. {1}",port,keys?"Press Q to quit.":"Run AudioBridge.exe quit to stop.");
+          Console.WriteLine("UDP {0}. {1}",string.Join(",",ports),keys?"Press Q to quit.":"Run AudioBridge.exe quit to stop.");
           if(keys) new Thread(ReadQuitKey) { IsBackground=true }.Start();
           var watch=ThreadPool.RegisterWaitForSingleObject(stop,delegate { quit=true; },null,Timeout.Infinite,true);
           try {
              if(send) RunSenderWithNotifications(config,udp);
+             else if(ports.Length>1) RunReceivers(config);
              else StreamAudio(config,udp);
           }
           finally { watch.Unregister(null); }

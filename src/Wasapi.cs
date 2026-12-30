@@ -34,7 +34,7 @@ interface Properties {
 struct Format { public short tag,channels; public int rate,bytes; public short align,bits,extra; }
 [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface Client {
- void Initialize(int mode,uint flags,long duration,long period,ref Format format,IntPtr session);
+ void Initialize(int mode,uint flags,long duration,long period,ref Format format,ref Guid session);
  void Size(out int frames);
  void Latency(out long duration);
  void Padding(out int frames);
@@ -66,4 +66,6 @@ interface AudioSession {
  void SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string name,IntPtr context);
  void GetIconPath([MarshalAs(UnmanagedType.LPWStr)] out string path);
  void SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string path,IntPtr context);
+ void GetGroupingParam(out Guid group);
+ void SetGroupingParam(ref Guid group,IntPtr context);
 }

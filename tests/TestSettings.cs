@@ -320,7 +320,112 @@ partial class Program {
     WaitForAudio(()=>!retrying && worker.IsAlive,"rebind UDP");
     Console.WriteLine("PASS: simulated resume, address change, UDP retry and rebind");
  }
+ static void CheckRows(Settings form,Button add,Button remove,Button third,int count) {
+    int rows=0;
+    Button[] actions={add,remove,third};
+    foreach(Control ctrl in form.Controls) {
+       if(!ctrl.Visible) continue;
+       if(ctrl is PictureBox && ((PictureBox)ctrl).Image!=null) rows++;
+       for(int i=0;i<count;i++)
+          if(ctrl.AccessibleName=="Port "+(i+1) && Math.Abs(ctrl.Top-actions[i].Top)>8)
+             throw new Exception("Action on wrong row");
+    }
+    if(rows!=count || !add.Visible || add.Enabled!=(count<3) || remove.Visible!=(count>1) ||
+       remove.Enabled!=(count==2) || third.Visible!=(count==3) || third.Enabled!=(count==3) ||
+       add.Left!=remove.Left || add.Left!=third.Left)
+       throw new Exception("Unexpected buttons for "+count+" ports");
+    using(var bmp=new Bitmap(form.Width,form.Height)) {
+       form.DrawToBitmap(bmp,new Rectangle(0,0,form.Width,form.Height));
+       bmp.Save(Path.Combine("artifacts","test-receiver-"+count+".png"));
+    }
+ }
  [STAThread]
+ static void TestMultiSettings(Config c) {
+    using(var icon=new Icon(@"assets\AudioBridge.ico",32,32))
+    using(var form=new Settings(c,icon)) {
+       form.Opacity=0; form.ShowInTaskbar=false; form.Show(); Application.DoEvents();
+       Button add=null,remove=null,third=null,apply=null;
+       RadioButton tx=null,rx=null;
+       Control destination=null,buffer=null;
+       foreach(Control ctrl in form.Controls) {
+          if(ctrl.AccessibleName=="Add port") add=(Button)ctrl;
+          if(ctrl.AccessibleName=="Remove port 2") remove=(Button)ctrl;
+          if(ctrl.AccessibleName=="Remove port 3") third=(Button)ctrl;
+          if(ctrl.Text=="Apply") apply=(Button)ctrl;
+          if(ctrl.Text=="Sender") tx=(RadioButton)ctrl;
+          if(ctrl.Text=="Receiver") rx=(RadioButton)ctrl;
+          if(ctrl.Text=="Destination") destination=ctrl;
+          if(ctrl.Text=="Buffer (ms)") buffer=ctrl;
+       }
+       int height=form.Height;
+       CheckRows(form,add,remove,third,1);
+       add.PerformClick(); CheckRows(form,add,remove,third,2);
+       add.PerformClick(); CheckRows(form,add,remove,third,3);
+       add.PerformClick(); remove.PerformClick(); CheckRows(form,add,remove,third,3);
+       if(destination.Visible || !buffer.Visible || form.Height<=height) throw new Exception("Port layout");
+       third.PerformClick(); CheckRows(form,add,remove,third,2);
+       remove.PerformClick(); CheckRows(form,add,remove,third,1);
+       if(form.Height!=height) throw new Exception("Port layout drift");
+       add.PerformClick();
+       tx.Checked=true;
+       if(!destination.Visible || buffer.Visible || add.Visible || remove.Visible || third.Visible || form.Height!=height) throw new Exception("Sender layout");
+       foreach(Control ctrl in form.Controls) {
+          if(ctrl is TextBox && ctrl.Visible && !((TextBox)ctrl).UseSystemPasswordChar) ctrl.Text="127.0.0.1";
+          if(ctrl.AccessibleName=="Port 1") ((NumericUpDown)ctrl).Value=49195;
+       }
+       using(var bmp=new Bitmap(form.Width,form.Height)) {
+          form.DrawToBitmap(bmp,new Rectangle(0,0,form.Width,form.Height));
+          bmp.Save(@"artifacts\sender-dev2.png");
+       }
+       apply.PerformClick();
+       if(!active.Sender || active.Port!=49195 || Config.Load().Port2!=c.Port+1) throw new Exception("Sender with saved receivers");
+       rx.Checked=true; apply.PerformClick();
+       var saved=Config.Load();
+       if(saved.Sender || saved.Port!=c.Port || saved.Port2!=c.Port+1 || saved.Port3!=0 ||
+          saved.OtherPort!=49195 || receivers.Length!=2 || receivers[1].Number!=2) throw new Exception("Saved ports");
+       var first=NextReceiver(null);
+       var second=NextReceiver(first);
+       if(first.SessionId!=Guid.Empty || second.SessionId==first.SessionId ||
+          first.GroupId==Guid.Empty || first.GroupId==second.GroupId) throw new Exception("Mixer identity");
+       if(first.Number!=1 || second.Number!=2 || NextReceiver(second)!=first) throw new Exception("Cycle");
+       using(var popup=new StatisticsPopup(second)) {
+          if(!popup.Diagnostics().Contains("Listening port: "+saved.Port2)) throw new Exception("Wrong copied port");
+       }
+       using(var busy=new UdpClient(49191)) {
+          try { ApplyConfig(new Config {Port=c.Port,Port2=49191,ProtectedKey=c.ProtectedKey},false); throw new Exception("Busy accepted"); }
+          catch(InvalidOperationException e) { if(!(e.InnerException is SocketException)) throw; }
+          if(receivers.Length!=2 || receivers[1].Number!=2 || Config.Load().Port2!=c.Port+1) throw new Exception("Multi rollback");
+       }
+       add.PerformClick(); apply.PerformClick();
+       if(receivers.Length!=3 || receivers[1].Port!=c.Port+1 || receivers[2].Port!=c.Port+2) throw new Exception("Restore slot 3");
+       var three=active;
+       var senderMode=new Config {Sender=true,Host="127.0.0.1"};
+       if(form.RestartRequired || RemovedReceiver(null,three) || RemovedReceiver(saved,three) ||
+          RemovedReceiver(three,senderMode) || RemovedReceiver(senderMode,c) ||
+          RemovedReceiver(three,new Config {Port=5080,Port2=5081,Port3=5082}) ||
+          !RemovedReceiver(three,saved) || !RemovedReceiver(three,c) || !RemovedReceiver(saved,c))
+          throw new Exception("Restart policy");
+       var originalSlots=receivers;
+       using(var busy=new UdpClient(49195)) {
+          try { ApplyConfig(new Config {Port=49194,Port2=49195,ProtectedKey=c.ProtectedKey},false); throw new Exception("Busy removal accepted"); }
+          catch(InvalidOperationException e) { if(!(e.InnerException is SocketException)) throw; }
+          using(new UdpClient(49194)) {}
+          if(receivers!=originalSlots || Config.Load().Port3!=three.Port3) throw new Exception("Busy removal interrupted playback");
+       }
+       string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"AudioBridge","settings.json");
+       using(File.Open(file,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+          try { ApplyConfig(c,false); throw new Exception("Locked settings replaced"); }
+          catch(IOException) {}
+       }
+       if(active!=three || receivers!=originalSlots || Config.Load().Port3!=three.Port3)
+          throw new Exception("Failed save must restore all receivers");
+       if(!ApplyConfig(saved,false) || active!=three || receivers!=originalSlots || Config.Load().Port3!=0)
+          throw new Exception("Removal started new receivers before restart");
+       StopAudio();
+       Console.WriteLine("PASS: restart only on receiver removal and rollback on locked settings");
+       Console.WriteLine("PASS: fixed port actions 1-2-3-2-1, disabled buttons, persistence, cycling, copy and rollback");
+    }
+ }
  static int TestSettings() {
     try { return RunSettingsTests(); }
     catch(Exception ex) {
@@ -359,6 +464,9 @@ partial class Program {
     }
     if(Config.Load(()=>true)!=null || File.Exists(path)) throw new Exception("Reset failed");
     if(!(Config.Load()??new Config()).AutoBuffer) throw new Exception("Reset must restore Auto");
+    File.WriteAllText(path,"{\"Sender\":false,\"Port\":5000,\"Port2\":0,\"Port3\":5002,\"BufferMs\":37}");
+    var migrated=Config.Load(unexpected);
+    if(migrated.Port2!=5002 || migrated.Port3!=0) throw new Exception("Legacy sparse port migration");
     File.WriteAllText(path,"{\"Sender\":false,\"Port\":5000,\"BufferMs\":37}");
     var legacy=Config.Load(unexpected);
     if(legacy.AutoBuffer || legacy.BufferMs!=37) throw new Exception("Legacy buffer changed");
@@ -380,9 +488,35 @@ partial class Program {
        throw new Exception("Unreadable key lost settings");
     Console.WriteLine("PASS: first launch, corruption, reset, cancel, concurrent changes, locks and unreadable key");
  }
+ static void TestTrayModePersistence() {
+    foreach(bool auto in new[]{false,true}) {
+       var rx=new Config {Port=5100,Port2=5101,Port3=5102,BufferMs=37,AutoBuffer=auto,OtherPort=5200};
+       rx.SaveKeyOnly();
+       var tx=new Config {Sender=true,Host="127.0.0.1",Port=5101,AutoBuffer=false};
+       tx.RestoreOtherMode(Config.Load());
+       tx.Validate();
+       tx.SaveKeyOnly();
+       var saved=Config.Load();
+       if(saved.OtherPort!=5100 || saved.Port2!=5101 || saved.Port3!=5102 ||
+          saved.AutoBuffer!=auto || saved.BufferMs!=37 || saved.Port!=5101)
+          throw new Exception("CLI sender lost receiver settings");
+       var next=new Config {Port=5300,Port2=5301};
+       next.RestoreOtherMode(saved);
+       next.Validate();
+       next.SaveKeyOnly();
+       saved=Config.Load();
+       if(saved.Host!=tx.Host || saved.OtherPort!=5101 || saved.Port!=5300 || saved.Port2!=5301 || saved.Port3!=0)
+          throw new Exception("CLI receiver lost sender settings");
+       var same=new Config {Port=5400};
+       same.RestoreOtherMode(saved);
+       if(same.OtherPort!=5101 || same.Host!=tx.Host) throw new Exception("Repeated CLI receiver lost sender");
+    }
+    Console.WriteLine("PASS: CLI tray mode persistence, overlapping ports, Auto and fixed buffer");
+ }
  static int RunSettingsTests() {
     Application.EnableVisualStyles();
     TestReset();
+    TestTrayModePersistence();
     TestStatistics();
     TestSenderStatus();
     string key=BridgeKey.Generate();
@@ -436,6 +570,7 @@ partial class Program {
           if((control is TextBox && !control.Enabled)||(control is NumericUpDown && ((NumericUpDown)control).Maximum==500 && control.Enabled)) throw new Exception("mode");
     }
     try {
+       TestMultiSettings(c);
        ApplyConfig(c,false);
        if(Config.Load().Port!=49189) throw new Exception("load");
        TestRecovery(c);
