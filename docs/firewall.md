@@ -13,6 +13,12 @@ Use this optional script to review or restrict inbound Windows Firewall rules on
 
 Set the sender’s **Destination** to the **receiver’s** address. For `-SenderIP` on the receiver, use the **sender’s** address. Replace the examples with the LAN addresses shown under **Local IP**. Choose the adapter that connects the two PCs.
 
+### Receiver discovery
+
+Save the receiver's **Port** settings with **Apply** or **OK** before checking the rules. Discovery uses the same UDP ports as audio. If the existing rule already covers this executable, sender IP and listening port, keep it. There is no separate discovery port. AudioBridge does not edit firewall rules.
+
+The sender broadcasts on Private IPv4 networks to UDP `5000`–`5002` and the current **Port**. If the receiver listens only on custom ports, enter one of them on the sender and click the magnifying glass. Only the ports actually used by the receiver need inbound rules. If manual entry works but discovery does not, check whether the LAN forwards broadcasts before changing any rules.
+
 ### 1. Review before making changes
 
 Save the [PowerShell script](../tools/AudioBridge-Firewall.ps1) on each PC and open PowerShell in its folder. Use Windows PowerShell 5.1 or PowerShell 7 on Windows. Help works without elevation.
@@ -115,6 +121,12 @@ AudioBridge’s `uninstall` leaves firewall rules in place. Preview the matching
 | Receiver（受信側） | `192.168.1.20` | Private のみ。受信側の `AudioBridge.exe`、UDP ポート `5000`、送信元 `192.168.1.10` に限定します。 |
 
 送信側の **Destination** には **受信側** の IP アドレスを、受信側で指定する `-SenderIP` には **送信側** の IP アドレスを使います。例の値は、各 PC の **Local IP** に表示される LAN アダプターのアドレスに置き換えてください。
+
+### Receiver の検索
+
+受信側で **Port** を設定し、**Apply** または **OK** で保存してから規則を確認します。検索と音声受信には同じ UDP ポートを使います。既存の規則で現在の実行ファイル、送信元 IP、受信ポートを許可していれば、変更は不要です。検索専用のポートはありません。AudioBridge 本体はファイアウォール規則を変更しません。
+
+Sender はプライベート設定の IPv4 ネットワークで、UDP `5000`～`5002` と **Port** 欄の番号に検索要求をブロードキャストします。独自ポートだけで受信する場合は、そのうち 1 つを Sender に入力して虫眼鏡を押します。受信許可が必要なのは実際に使う受信ポートだけです。手動入力で接続できる場合は、規則を変更する前に LAN 内でブロードキャストが届くか確認してください。
 
 ### 1. 変更前に確認する
 

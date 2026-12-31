@@ -32,8 +32,8 @@ sealed class PacketGcm:IDisposable {
  }
  // AB2: 12 authenticated header bytes, 960 ciphertext bytes, 16 tag bytes.
  // Each direction has a distinct purpose. Only the Sender encrypts audio.
- public bool Transform(bool encrypt,byte[] pcm,byte[] wire){
-    const int P=Program.Packet,H=Program.Header;
+ public bool Transform(bool encrypt,byte[] pcm,byte[] wire,int P=Program.Packet){
+    const int H=Program.Header;
     Buffer.BlockCopy(pcm,0,meta,0,H);
     Buffer.BlockCopy(pcm,0,meta,12,H);
     if(!encrypt) Buffer.BlockCopy(wire,H+P,meta,24,16);

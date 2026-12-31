@@ -69,6 +69,7 @@ partial class Program {
        ShowHidden(f);
        Button apply=null;
        foreach(Control ctrl in f.Controls) {
+          if(ctrl.AccessibleName=="Sender port") ctrl.Text=port.ToString();
           var number=ctrl as NumericUpDown;
           if(number!=null && number.Maximum==65535) number.Value=port;
           if(change && ctrl is RadioButton && ctrl.Text==(prior.Sender?"Receiver":"Sender"))

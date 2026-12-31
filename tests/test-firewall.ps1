@@ -25,12 +25,20 @@ function New-NetFirewallRule($Name,$DisplayName,$Profile,$Direction,$Action,$Pro
         ($RemoteAddress -join ',') -ne '192.168.1.10,192.168.1.11') { throw 'Unexpected rule' }
     $after.Add(@{Name=$Name;Profile=$Profile;Protocol=$Protocol;Program=$Program;Port=$reported;From=$RemoteAddress -join ','})
 }
-function Invoke-Check($Expected,$Reported,$Values,$Failure='') {
+function Invoke-Check($Expected,$Reported,$Values,$Failure='',$Role='Receiver') {
     $after=[Collections.ArrayList]::new()
-    $params=@{Role='Receiver';SenderIP='192.168.1.10','192.168.1.11';Apply=$true}
+    $params=@{Role=$Role;SenderIP='192.168.1.10','192.168.1.11';Apply=$true}
     if ($null -ne $Values) { $params.Port=$Values }
     try { & $check @params }
-    catch { if ($Failure -and $_.Exception.Message -like "$Failure*") { return }; throw }
+    catch {
+        if ($Failure -and $_.Exception.Message -like "$Failure*") {
+            if ($Failure -like 'Firewall *' -and ($after.Count -or $_.Exception.Message -notlike '*No firewall rules were changed.')) {
+                throw 'Mismatch must stop before creating a rule'
+            }
+            return
+        }
+        throw
+    }
     if ($Failure -or $after.Count -ne 1) { throw "Unexpected result for $Values ($Failure)" }
 }
 Invoke-Check 5000 '5000' $null
@@ -41,17 +49,21 @@ Invoke-Check @(5000,5001,5002) '5000-5002' @(5002,5001,5000)
 Invoke-Check @(5000,5001,5010) '5010,5000-5001' '5000, 5001,5010'
 Invoke-Check @(5000,5001) '5000-5002' @(5000,5001) 'Receiver rule verification failed'
 Invoke-Check @(5000,5001) '5000' @(5000,5001) 'Receiver rule verification failed'
-Invoke-Check 0 '' 5000 'Match the saved role'
+Invoke-Check 0 '' 5000 'Firewall port mismatch.*Saved receiver ports : 5001*Specified ports      : 5000*Missing ports        : 5001*'
+Invoke-Check 0 '' $null 'Firewall role mismatch.*Saved role     : Receiver*Specified role : Sender*' 'Sender'
 Invoke-Check 0 '' '5001,5001' 'Duplicate'
 Invoke-Check 0 '' '1,2,3,4' 'Specify one to three'
 foreach ($bad in '0','65536','-1','5001,','Any','5000-5002','1.5') { Invoke-Check 0 '' $bad 'Invalid UDP' }
 $cfg.Sender=$true
-Invoke-Check 0 '' 5001 'Match the saved role'
+Invoke-Check 0 '' 5001 'Firewall role mismatch.*Saved role     : Sender*Specified role : Receiver*'
+Invoke-Check 0 '' 6000 'Firewall port mismatch.*Missing ports        : 5001*Omit -Port*' 'Sender'
 $cfg=@{Sender=$false;Port=5002;Port2=5000;Port3=5001}
+Invoke-Check 0 '' $null 'Firewall role mismatch.*Saved role     : Receiver*Specified role : Sender*' 'Sender'
 Invoke-Check @(5000,5001,5002) '5000-5002' $null
 Invoke-Check @(5000,5001,5002) '5000-5002' @(5001,5002,5000)
-Invoke-Check 0 '' @(5000,5002) 'Match the saved role'
-Invoke-Check 0 '' @(5001,5002) 'Match the saved role'
+Invoke-Check 0 '' @(5000,5002) 'Firewall port mismatch.*Missing ports        : 5001*'
+Invoke-Check 0 '' @(5001,5002) 'Firewall port mismatch.*Missing ports        : 5000*'
+Invoke-Check 0 '' 5002 'Firewall port mismatch.*Missing ports        : 5000,5001*'
 $cfg.Port3=0
 Invoke-Check @(5000,5002) '5000,5002' $null
 Invoke-Check @(5000,5001,5002) '5000-5002' @(5000,5001,5002)

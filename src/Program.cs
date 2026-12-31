@@ -68,7 +68,7 @@ partial class Program {
     stream.Send(udp,data,length);
     if(stream.Packets!=before) Interlocked.Exchange(ref lastPacket,Stopwatch.GetTimestamp());
  }
- static void Run(bool send, UdpClient udp, bool probe, int generation=0,byte[] secret=null,bool autoBuffer=false,ReceiverSlot slot=null) {
+ static void Run(bool send, UdpClient udp, bool probe, int generation=0,byte[] secret=null,bool autoBuffer=false,ReceiverSlot slot=null,Discovery discovery=null) {
     string prefix=slot==null?"":slot.Prefix;
     AudioQuality quality=slot==null?Program.quality:slot.Quality;
     bool fineTimer=timeBeginPeriod(1)==0;
@@ -85,7 +85,7 @@ partial class Program {
        Devices devices=(Devices)new Enumerator();
        try {
           using(var channel=probe?null:new SecureAudio(secret,send,quality))
-             RunAudio(send,udp,probe,generation,channel,autoBuffer,devices,slot);
+             RunAudio(send,udp,probe,generation,channel,autoBuffer,devices,slot,discovery);
        } finally { Marshal.ReleaseComObject(devices); }
     }
     finally {
@@ -94,7 +94,7 @@ partial class Program {
        if(fineTimer) timeEndPeriod(1);
     }
  }
- static void RunAudio(bool send,UdpClient udp,bool probe,int generation,SecureAudio channel,bool autoBuffer,Devices devices,ReceiverSlot slot) {
+ static void RunAudio(bool send,UdpClient udp,bool probe,int generation,SecureAudio channel,bool autoBuffer,Devices devices,ReceiverSlot slot,Discovery discovery) {
     string prefix=slot==null?"":slot.Prefix;
     AudioQuality quality=slot==null?Program.quality:slot.Quality;
     Device dev=Select(devices);
@@ -186,6 +186,7 @@ partial class Program {
              for(int i=0;!probe && i<64 && udp.Available>0;i++){
                 long start=quality==null?0:quality.Uptime.Elapsed.Ticks;
                 byte[] datagram=udp.Receive(ref peer);
+                if(discovery!=null && discovery.Handle(udp,datagram,peer)) continue;
                 if(quality!=null) quality.UdpCompleted(start);
                 channel.Receive(udp,datagram,peer,stream);
              }
@@ -266,6 +267,7 @@ partial class Program {
     AudioQuality quality=slot==null?Program.quality:slot.Quality;
     byte[] secret=BridgeKey.Read(config.ProtectedKey);
     if(secret==null) throw new InvalidOperationException(BridgeKey.Missing);
+    var discovery=config.Sender?null:new Discovery(secret,config);
     if(slot==null) {
        NetworkChange.NetworkAddressChanged+=NetworkChanged;
        SystemEvents.PowerModeChanged+=PowerChanged;
@@ -295,7 +297,7 @@ partial class Program {
                       quality.Destination=((IPEndPoint)udp.Client.RemoteEndPoint).Address;
                    }
                 }
-                Run(config.Sender,udp,false,generation,secret,!config.Sender && config.AutoBuffer,slot);
+                Run(config.Sender,udp,false,generation,secret,!config.Sender && config.AutoBuffer,slot,discovery);
              }
              if(slot==null) retrying=true; else slot.Retrying=true;
              continue;

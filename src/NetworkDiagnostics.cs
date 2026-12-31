@@ -84,7 +84,7 @@ static class NetworkDiagnostics {
  }
 
  // Windows Network List Manager, netlistmgr.h. Match the adapter GUID only.
- static string Profile(Guid adapter) {
+ internal static string Profile(Guid adapter) {
     var manager=(IManager)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("DCB00C01-570F-4A9B-8D69-199FDBA5723B")));
     var connections=manager.GetNetworkConnections();
     IConnection connection;

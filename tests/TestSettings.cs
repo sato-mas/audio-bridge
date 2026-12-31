@@ -89,7 +89,190 @@ partial class Program {
     if(measured.Quality.Underruns==0 || measured.Quality.SilentFrames==0) throw new Exception("No starvation");
     Console.WriteLine("PASS: gap expiry, queue and correction, refill silence, byte-identical PCM");
  }
+ partial class Settings {
+    int searches;
+    System.Collections.Generic.Dictionary<string,System.Collections.Generic.List<int>> MockSearch(byte[] key,int target) {
+       Interlocked.Increment(ref searches);
+       var result=new System.Collections.Generic.Dictionary<string,System.Collections.Generic.List<int>>();
+       if(target==6001) result.Add("192.168.1.20",new System.Collections.Generic.List<int>{5000,6001});
+       if(target==6002) result.Add("192.168.1.22",new System.Collections.Generic.List<int>{6002});
+       return result;
+    }
+    void WaitForSearch(int count) {
+       var timer=System.Diagnostics.Stopwatch.StartNew();
+       while(searching && timer.ElapsedMilliseconds<3000) { Application.DoEvents(); Thread.Sleep(5); }
+       if(searching || searches!=count || destination.DroppedDown || sendPort.DroppedDown)
+          throw new Exception("Unexpected automatic search count or dropdown: "+searches);
+    }
+    public void TestAutoSearch() {
+       Opacity=0; ShowInTaskbar=false; Show(); Application.DoEvents();
+       WaitForSearch(1);
+       if(destination.Items.Count!=1 || sendPort.Items.Count!=2 || sendPort.Text!="6001")
+          throw new Exception("Missing initial suggestions");
+       receiver.Checked=true;
+       WaitForSearch(1);
+       sender.Checked=true;
+       receiver.Checked=true;
+       sender.Checked=true;
+       destination.Text="manual-host";
+       sendPort.Text="6002";
+       WaitForSearch(3);
+       if(destination.Items.Count!=1 || !destination.Items.Contains("192.168.1.22") ||
+          destination.Text!="manual-host" || sendPort.Text!="6002")
+          throw new Exception("Automatic search overwrote manual input");
+       receiver.Checked=true;
+       securityKey.Text="";
+       sender.Checked=true;
+       WaitForSearch(3);
+       if(search.Enabled || destination.Items.Count!=0) throw new Exception("Search without key");
+       securityKey.Text=BridgeKey.Generate();
+       sendPort.Text="6001";
+       FindReceivers(false);
+       sendPort.Focus();
+       sendPort.Text="6002";
+       WaitForSearch(4);
+       if(sendPort.Text!="6002" || destination.Items.Count!=0 || !search.Enabled)
+          throw new Exception("Stale manual results after editing port");
+       FindReceivers(false);
+       destination.Text="new-host";
+       WaitForSearch(5);
+       if(destination.Text!="new-host" || destination.Items.Count!=0)
+          throw new Exception("Stale manual results after editing destination");
+       FindReceivers(false);
+       var timeout=System.Diagnostics.Stopwatch.StartNew();
+       while(searching && timeout.ElapsedMilliseconds<3000) { Application.DoEvents(); Thread.Sleep(5); }
+       if(searching || !destination.DroppedDown || !destination.Items.Contains("192.168.1.22"))
+          throw new Exception("Unedited manual search did not open results");
+       destination.DroppedDown=false;
+       Console.WriteLine("PASS: automatic Sender discovery on open and mode switch, rapid switching, no key and manual edits");
+    }
+    public void CheckSearchControls() {
+       WaitForSearch(1);
+       if(!search.Visible || !search.Enabled || securityKey.Top>=sender.Top ||
+          ipPanel.Bottom>appName.Top || ipPanel.Top<=device.Bottom ||
+          versionLink.Left!=ipPanel.Left || versionLink.Top!=appName.Top || appName.Right>versionLink.Left)
+          throw new Exception("Search layout");
+       destination.Text="192.168.1.21";
+       sendPort.Text="6001";
+       var commit=typeof(ComboBox).GetMethod("OnSelectionChangeCommitted",
+          System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+       commit.Invoke(destination,new object[]{EventArgs.Empty});
+       if(destination.Text!="192.168.1.21" || sendPort.Text!="6001")
+          throw new Exception("Empty destination list changed manual input");
+       string saved=securityKey.Text;
+       securityKey.Text="invalid";
+       if(search.Enabled) throw new Exception("Search enabled with invalid key");
+       securityKey.Text=saved;
+       const string host="192.168.1.20";
+       found.Add(host,new System.Collections.Generic.List<int>{5000,5001,6000});
+       destination.Items.Add(host);
+       destination.SelectedIndex=0;
+       commit.Invoke(destination,new object[]{EventArgs.Empty});
+       if(sendPort.Items.Count!=3 || sendPort.Text!="5000") throw new Exception("Port suggestions");
+       sendPort.SelectedIndex=2;
+       securityKey.Text=BridgeKey.Generate();
+       if(!search.Enabled || destination.Items.Count!=0 || sendPort.Items.Count!=0 ||
+          sendPort.Text!="6000" || destination.Text!=host) throw new Exception("Stale results or lost input");
+       securityKey.Text=saved;
+       Console.WriteLine("PASS: search controls, port suggestions, key changes and manual input");
+    }
+ }
+ sealed partial class SharingNotifications {
+    public void TestDialogLifetime(Config c,Icon icon,bool closeButton) {
+       using(var form=new Settings(c,icon)) {
+          popup=new SharingPopup("127.0.0.1:5000") {Opacity=0};
+          popup.FormClosing+=OnPopupClosing;
+          var original=popup;
+          original.Show();
+          original.Activate();
+          form.Opacity=0;
+          form.ShowInTaskbar=false;
+          bool hidden=false;
+          form.Shown+=delegate {
+             form.BeginInvoke((Action)delegate {
+                if(closeButton) original.Close(); else Dismiss();
+                hidden=popup==null && !original.IsDisposed && !original.Visible && form.Visible;
+                if(form.IsHandleCreated) form.Close();
+             });
+          };
+          ShowSettings(form,true);
+          if(!hidden || !original.IsDisposed || previousWindow!=null)
+             throw new Exception("Sharing popup lifetime during Settings");
+       }
+    }
+ }
+ static void TestSettingsOwner(Config c) {
+    using(var icon=new Icon(@"assets\AudioBridge.ico",32,32))
+    using(var popup=new SharingPopup("127.0.0.1:5000"))
+    using(var form=new Settings(c,icon)) {
+       popup.Opacity=0;
+       popup.Show();
+       popup.Activate();
+       form.Opacity=0;
+       form.ShowInTaskbar=false;
+       bool survived=false;
+       form.Shown+=delegate {
+          form.BeginInvoke((Action)delegate {
+             popup.Dispose();
+             if(!form.IsHandleCreated) return;
+             survived=form.Visible && !form.TopMost && form.DialogResult==DialogResult.None;
+             form.Close();
+          });
+       };
+       ShowSettings(form,true);
+       if(!survived) throw new Exception("Sharing popup dismissal closed Settings");
+       using(var sharing=new SharingNotifications()) {
+          sharing.TestDialogLifetime(c,icon,false);
+          sharing.TestDialogLifetime(c,icon,true);
+       }
+       Console.WriteLine("PASS: deferred disposal on timeout and manual dismissal, Settings reopen");
+       Console.WriteLine("PASS: Settings survives sharing popup dismissal after duplicate launch");
+    }
+ }
+ static void TestDiscovery() {
+    var ip=System.Net.IPAddress.Loopback;
+    byte[] key=BridgeKey.RandomBytes(32),wrong=BridgeKey.RandomBytes(32);
+    using(var tx=new UdpClient(new System.Net.IPEndPoint(ip,0)))
+    using(var rx=new UdpClient(new System.Net.IPEndPoint(ip,0))) {
+       var peer=(System.Net.IPEndPoint)tx.Client.LocalEndPoint;
+       int p=((System.Net.IPEndPoint)rx.Client.LocalEndPoint).Port;
+       var listener=new Discovery(key,new Config {Port=5000,Port2=p,Port3=6000});
+       long now=DateTime.UtcNow.Ticks;
+       byte[] request=Discovery.Request(key,ip,now);
+       if(listener.Handle(rx,new byte[Program.Packet+28],peer) || listener.Handle(rx,new byte[68],peer))
+          throw new Exception("Discovery intercepted AB2");
+       listener.Handle(rx,Discovery.Request(wrong,ip,now),peer);
+       listener.Handle(rx,Discovery.Request(key,ip,now-TimeSpan.TicksPerMinute*3),peer);
+       listener.Handle(rx,Discovery.Request(key,System.Net.IPAddress.Any,now),peer);
+       if(tx.Client.Poll(50000,SelectMode.SelectRead)) throw new Exception("Unexpected discovery reply");
+       byte[] local=Discovery.Request(key,ip,now);
+       Discovery.TrackLocal(local,true);
+       try {
+          listener.Handle(rx,(byte[])local.Clone(),peer);
+          if(tx.Client.Poll(50000,SelectMode.SelectRead)) throw new Exception("Replied to own search");
+          // A different request from the same address must still get a reply.
+          listener.Handle(rx,request,peer);
+       } finally { Discovery.TrackLocal(local,false); }
+       tx.Client.ReceiveTimeout=1000;
+       System.Net.IPEndPoint source=null;
+       byte[] reply=tx.Receive(ref source);
+       int[] ports=Discovery.Decode(key,request,reply,source.Port);
+       if(ports==null || ports.Length!=3 || ports[0]!=5000 || ports[1]!=p || ports[2]!=6000)
+          throw new Exception("Discovery ports");
+       if(Discovery.Decode(wrong,request,reply,p)!=null ||
+          Discovery.Decode(key,Discovery.Request(key,ip,now),reply,p)!=null)
+          throw new Exception("Reply not bound to key and request");
+       reply[13]^=1;
+       if(Discovery.Decode(key,request,reply,p)!=null) throw new Exception("Modified reply");
+       listener.Handle(rx,Discovery.Request(key,ip,now),peer);
+       Thread.Sleep(300);
+       listener.Handle(rx,request,peer);
+       if(tx.Client.Poll(50000,SelectMode.SelectRead)) throw new Exception("Rate limit or replay");
+    }
+    Console.WriteLine("PASS: authenticated discovery, 3 ports, expiration, wrong key, modified reply, rate limit and replay");
+ }
  static void TestStatistics() {
+    TestDiscovery();
     TestPlaybackMetrics();
     foreach(string ip in new[]{"10.0.0.1","172.16.0.1","172.31.255.254","192.168.1.10"})
        if(NetworkDiagnostics.Address(System.Net.IPAddress.Parse(ip))!=ip) throw new Exception("Private address");
@@ -369,9 +552,10 @@ partial class Program {
        add.PerformClick();
        tx.Checked=true;
        if(!destination.Visible || buffer.Visible || add.Visible || remove.Visible || third.Visible || form.Height!=height) throw new Exception("Sender layout");
+       form.CheckSearchControls();
        foreach(Control ctrl in form.Controls) {
-          if(ctrl is TextBox && ctrl.Visible && !((TextBox)ctrl).UseSystemPasswordChar) ctrl.Text="127.0.0.1";
-          if(ctrl.AccessibleName=="Port 1") ((NumericUpDown)ctrl).Value=49195;
+          if(ctrl.AccessibleName=="Destination") ctrl.Text="127.0.0.1";
+          if(ctrl.AccessibleName=="Sender port") ctrl.Text="49195";
        }
        using(var bmp=new Bitmap(form.Width,form.Height)) {
           form.DrawToBitmap(bmp,new Rectangle(0,0,form.Width,form.Height));
@@ -570,6 +754,10 @@ partial class Program {
           if((control is TextBox && !control.Enabled)||(control is NumericUpDown && ((NumericUpDown)control).Maximum==500 && control.Enabled)) throw new Exception("mode");
     }
     try {
+       using(var icon=new Icon(@"assets\AudioBridge.ico",32,32))
+       using(var form=new Settings(new Config {Sender=true,Host="192.168.1.20",Port=6001,ProtectedKey=c.ProtectedKey},icon))
+          form.TestAutoSearch();
+       TestSettingsOwner(c);
        TestMultiSettings(c);
        ApplyConfig(c,false);
        if(Config.Load().Port!=49189) throw new Exception("load");

@@ -10,8 +10,7 @@ partial class Program {
     public void SampleData(bool sending) {
        while(ipPanel.Controls.Count>0) ipPanel.Controls[0].Dispose();
        string ip=sending?"192.168.1.10":"192.168.1.20";
-       ipPanel.Controls.Add(new Label {Text=ip+"  (Ethernet)",Bounds=new Rectangle(0,0,296,32),
-          TextAlign=ContentAlignment.MiddleLeft});
+       ipPanel.Controls.Add(new AddressLabel {Text=ip+"  (Ethernet)",Bounds=new Rectangle(0,0,296,32)});
        ipPanel.Controls.Add(new CopyButton(ip) {Bounds=new Rectangle(300,0,32,32)});
        startup.Checked=false;
     }
@@ -30,6 +29,8 @@ partial class Program {
              backdrop.BackColor=config.Sender?Color.White:Color.FromArgb(32,32,32);
              f.ShowInTaskbar=false; f.TopMost=true;
              f.Show(backdrop); f.Activate();
+             // Keep the masked key free of the initial text selection.
+             ((Control)f.AcceptButton).Focus();
              f.ApplyTheme(!config.Sender,Color.FromArgb(0,103,192));
              CaptureSettings.Save(f,config.Sender?"artifacts/sender-light.png":"artifacts/receiver-"+n+".png");
           }

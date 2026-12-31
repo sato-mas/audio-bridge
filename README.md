@@ -14,7 +14,7 @@ Listen to up to three Windows 11 PCs over your LAN alongside the receiving PC’
 
 Choose `AudioBridge-x64.zip` for Intel or AMD PCs and `AudioBridge-arm64.zip` for Windows on Arm. Each ZIP contains only `AudioBridge.exe`.
 
-[What's new in v1.8.0](docs/releases/v1.8.0.md) · [Quick start](#quick-start)
+[What's new in v1.9.0](docs/releases/v1.9.0.md) · [Quick start](#quick-start)
 
 ## Two PCs, one headset
 
@@ -40,6 +40,7 @@ The sender (left) uses the receiver’s **Local IP** (`192.168.1.20`, right) as 
 
 ## Features
 
+- Use a shared Security Key to find receivers on your LAN and choose their IP addresses and listening ports.
 - Both the x64 and ARM64 builds support sending and receiving in a single executable. No virtual audio driver is required.
 - AudioBridge uses WASAPI (Windows Audio Session API) loopback capture to stream uncompressed 48 kHz, 16-bit stereo audio.
 - AudioBridge adjusts buffering and clock drift independently for each receiver port. Control each stream’s volume in Windows Volume Mixer.
@@ -47,11 +48,27 @@ The sender (left) uses the receiver’s **Local IP** (`192.168.1.20`, right) as 
 
 ## Quick start
 
-Use an AudioBridge build that supports AES-256-GCM on every PC. Updates preserve saved settings. On a normal launch with no usable key, Settings opens before streaming starts.
+Set up the **Receiver** on the PC connected to your headphones or speakers first. Then set up the **Sender** on the PC whose audio you want to share. Connect both PCs to the same trusted LAN and extract `AudioBridge.exe` from the [latest ZIP](https://github.com/sato-mas/audio-bridge/releases/latest) for each PC’s architecture.
 
-1. On each PC, download the matching ZIP from [Releases](https://github.com/sato-mas/audio-bridge/releases) and extract **AudioBridge.exe**. To upgrade, exit AudioBridge and replace the EXE in its current folder. The source archives do not include the executable.
-2. On the listening PC, open AudioBridge and select **Receiver**. Leave **Port** at `5000`. On first launch, leave **Auto** selected next to **Buffer (ms)**. Note the **Local IP** for your LAN adapter. Click **Generate** beside **Security Key**, copy the key, and select **OK**.
-3. On the other PC, select **Sender**. Enter the receiver's address in **Destination**, use the same port, paste the shared key into **Security Key**, and select **OK**. Play audio through the selected device.
+### 1. Set up the receiver on the listening PC
+
+1. Open `AudioBridge.exe`. On first launch, **Mode** defaults to **Receiver**.
+2. Click the circular arrow (Generate) at the right of **Security Key**. Use the adjacent copy icon to copy the key and transfer it privately to the sending PC. Check your clipboard history and sync settings.
+3. Leave **Port** at `5000` and **Buffer (ms)** on **Auto**. Under **Device**, choose your headphones or speakers. Leave **Default Device** selected to follow the Windows default output.
+4. Select **OK**. The receiver stays in the system tray and listens for audio. If Windows asks for network access, allow it only on your trusted private network.
+
+### 2. Set up the sender on the source PC
+
+1. Open `AudioBridge.exe` and paste the receiver’s key into **Security Key**. Generating a new key on this PC would give the two PCs different keys.
+2. Switch **Mode** to **Sender** to search automatically for receivers with the same key. Open the **Destination** list, select the receiver’s IP address and choose port `5000` under **Port**. If several PCs appear, match the address to **Local IP** on the receiver.
+3. Under **Device**, choose the playback device your apps are using and select **OK**. Calls and notifications played through this device are shared too.
+4. Play audio on the sender and check that you can hear it through the receiver’s headphones or speakers. Playback continues on the sender.
+
+### If the receiver does not appear
+
+- **Search again.** Check that the receiver is running and both keys match. Discovery uses networks marked **Private** on the sender. If you changed the key or port after switching to Sender, click the magnifying glass beside **Destination**.
+- **Connect manually.** Open **Settings...** on the receiver. Under **Local IP**, find the IPv4 address of the adapter on the shared LAN. Enter that address in **Destination** on the sender, enter the receiver’s **Port** and select **OK**.
+- **If a manual connection also fails**, check that Windows Firewall on the receiver allows the current `AudioBridge.exe` to receive UDP from the sender’s IP address on the selected port. The script in the [firewall guide](docs/firewall.md#english) is optional. Discovery needs no extra port.
 
 ### Add more senders
 
@@ -67,26 +84,32 @@ On the receiver, select **+** on row ① to add a port, then select **Apply**. G
 
 All ports share one output device and buffer setting. With **Auto** enabled, each port adapts its buffer target to its own connection.
 
-> **Use a trusted LAN.** All PCs need the same secret. Share it privately and check clipboard history and sync settings. Allow UDP replies for the handshake. Allow inbound UDP on the receiver only from the intended senders and only on the required ports. Notifications and calls on the selected output are included. Avoid sending and receiving on the same device on one PC to prevent feedback.
+When adding a sender or port, check that the receiver’s [firewall rule](docs/firewall.md#english) covers the new sender IP and UDP port. Avoid sending and receiving on the same device on one PC to prevent feedback.
 
-See the optional [Windows Firewall guide](docs/firewall.md#english) to review or restrict inbound rules on each PC.
+### Updating an existing installation
+
+Choose **Exit** from the tray on each PC and replace `AudioBridge.exe` in its current folder. Your saved settings and key are preserved. If the key is missing or cannot be decrypted, Settings opens at startup. All PCs need a version that supports AES-256-GCM. For receivers that do not support discovery, enter the IP address and port manually.
 
 ## Settings
 
-Double-click `AudioBridge.exe`. On first launch, **Receiver** is selected and streaming waits until you choose **Apply** or **OK**. Later launches use your saved settings. To make changes, right-click the blue waveform in the system tray and select **Settings...**.
+On first launch, **Receiver** is selected. Audio streaming starts when you select **Apply** or **OK**. Sender discovery can run before you save. Later launches use your saved settings. To reopen Settings, right-click the blue waveform in the system tray and select **Settings...** or launch `AudioBridge.exe` again.
 
 | Control | What it does |
 | --- | --- |
+| Security Key | Paste the shared key or generate one on a single PC. See [Security Key](#security-key). |
 | Mode | Choose Sender to capture playback or Receiver to play incoming audio. |
-| Local IP | Lists IPv4 addresses by adapter. Use the copy icon beside the address you need. Reopen Settings to refresh. |
-| Destination | Receiver’s IPv4 address or hostname. Sender only. |
+| Destination | In Sender mode, choose a receiver’s IPv4 address from the list or enter an IPv4 address or hostname. Automatic searches preserve your entries. |
 | Port | Choose a UDP port from 1 to 65535. In Receiver mode, use **+** on the first row to add a port (up to three) or **−** on the last row to remove it. Match each sender to a different receiver port. |
 | Device | Select a playback device or follow the Windows default with **Default Device**. |
 | Buffer (ms) | Turn off Auto on the receiver to set a fixed buffer of 5–500 ms (initial manual value 20 ms). Start with 10 ms when both PCs use Ethernet. If either PC uses Wi-Fi, try 40–60 ms. Adjust for dropouts and latency. Hover over the label or field for recommendations. |
 | Auto | On by default for new receivers and after a settings reset. Auto starts at 20 ms and adjusts between 10 and 80 ms. Clear Auto to restore the saved manual value. |
-| Security Key | Paste the shared key or generate one on a single PC. See [Security Key](#security-key). |
+| Local IP | Lists IPv4 addresses by adapter. Use the copy icon beside the address you need. Reopen Settings to refresh. |
 | Version number ↗ | Click the version number at the bottom of Settings to open the [latest GitHub release](https://github.com/sato-mas/audio-bridge/releases/latest) in your default browser. This leaves your settings unchanged and does not save pending edits. |
 | Start with Windows | Start in the tray at sign-in for the current user. Off by default. |
+
+**Receiver discovery.** With a valid key, opening Settings in Sender mode or switching from Receiver to Sender refreshes the choices without opening the list. Clicking the magnifying glass opens the list if receivers are found.
+
+Search uses networks marked Private in Windows. It checks UDP ports `5000`–`5002` and the current **Port**. If the receiver uses only custom ports, enter one of them before clicking the magnifying glass. Results include ports already in use.
 
 **Apply** saves changes and restarts the stream. **OK** also closes the window. **Cancel** discards unapplied changes. The window follows your Windows app theme and accent color, adjusting brightness for readability.
 
@@ -215,6 +238,7 @@ Reports may include private IP addresses from VPNs and virtual adapters, as well
 
 | Symptom | What to check |
 | --- | --- |
+| Receiver missing from the list | Check that the receiver is running, the keys match, the sender uses a Private network and the clocks are within two minutes. Try the IP and port manually if broadcasts cannot reach the receiver. |
 | TX peak stays at zero | Play audio on the selected sender device. |
 | TX is active but RX packets stay at zero | Verify the destination, shared key, UDP port and inbound firewall rule for the active network profile. |
 | Only some senders are audible | Check that each sender uses a different destination port and that the receiver’s firewall allows the affected sender’s IP and UDP port. |
@@ -260,6 +284,8 @@ In `receive --stats`, `buffer` is the queue remaining after a read. End-to-end l
 ## Privacy policy
 
 In **Sender** mode, AudioBridge captures everything playing through the selected output device, including calls and notifications. It sends that audio to the destination you specify. If you enable **Start with Windows** in Sender mode, streaming resumes automatically at sign-in. A hostname may trigger a system DNS lookup.
+
+**Receiver discovery** requires a valid Security Key. It runs when you open Settings in Sender mode, switch from Receiver to Sender, or click the magnifying glass. There is no periodic search. The sender broadcasts an authenticated request on private networks. A receiver that verifies the request with the same key replies with its encrypted list of listening ports. Neither the key nor the computer name is sent. Searching does not start audio sharing.
 
 **Receiver** listens on the configured UDP ports. Audio is encrypted and authenticated. Addresses, timing and traffic volume remain visible. Use a trusted network and restrict inbound traffic to the intended senders. AudioBridge buffers audio in memory, saves no recordings and sends no analytics or crash reports to the developer.
 

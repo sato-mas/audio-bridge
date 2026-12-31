@@ -60,8 +60,12 @@ partial class Program {
        base.WndProc(ref m);
        if((m.Msg==15 || m.Msg==0x317 || m.Msg==0x318) && IsHandleCreated && !DroppedDown) {
           using(var g=m.Msg==15 || m.WParam==IntPtr.Zero ? CreateGraphics():Graphics.FromHdc(m.WParam)) {
-             using(var bg=new SolidBrush(BackColor)) g.FillRectangle(bg,ClientRectangle);
-             TextRenderer.DrawText(g,Text,Font,new Rectangle(2,0,Width-24,Height),ForeColor,
+             bool editable=DropDownStyle==ComboBoxStyle.DropDown;
+             using(var bg=new SolidBrush(BackColor)) {
+                if(editable) g.ExcludeClip(new Rectangle(3,3,Math.Max(1,Width-24),Math.Max(1,Height-6)));
+                g.FillRectangle(bg,ClientRectangle);
+             }
+             if(!editable) TextRenderer.DrawText(g,Text,Font,new Rectangle(2,0,Width-24,Height),ForeColor,
                 TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
              Chevron(g,ForeColor,Width-10,Height/2,false);
           }
@@ -90,10 +94,10 @@ partial class Program {
              };
           }
        }
-       securityKey.BorderStyle=destination.BorderStyle=BorderStyle.None;
+       securityKey.BorderStyle=BorderStyle.None;
        port.BorderStyle=inputs[1].BorderStyle=inputs[2].BorderStyle=buffer.BorderStyle=BorderStyle.None;
-       device.FlatStyle=FlatStyle.Flat;
-       foreach(Control input in new Control[]{securityKey,destination,port,inputs[1],inputs[2],buffer,device}) {
+       device.FlatStyle=sendPort.FlatStyle=destination.FlatStyle=FlatStyle.Flat;
+       foreach(Control input in new Control[]{securityKey,destination,sendPort,port,inputs[1],inputs[2],buffer,device}) {
           input.Enter+=delegate { Invalidate(); };
           input.Leave+=delegate { Invalidate(); };
           input.EnabledChanged+=delegate { Invalidate(); };
@@ -140,13 +144,13 @@ partial class Program {
           if(dark?l>=168:l<=104) break;
           accent=Mix(accent,dark?Color.White:Color.Black,10);
        }
-       appName.LinkColor=appName.VisitedLinkColor=hc?SystemColors.HotTrack:accent;
-       appName.ActiveLinkColor=ForeColor;
+       versionLink.LinkColor=versionLink.VisitedLinkColor=hc?SystemColors.HotTrack:accent;
+       versionLink.ActiveLinkColor=ForeColor;
        foreach(Control c in Controls) {
-          c.BackColor=(c==startup || c==appName)?BackColor:card; c.ForeColor=ForeColor;
+          c.BackColor=(c==startup || c==appName || c==versionLink || c==ipPanel || c==ipLabel)?BackColor:card; c.ForeColor=ForeColor;
           var b=c as ActionButton;
           if(b!=null) {
-             b.BackColor=Array.IndexOf(portActions,b)>=0?card:BackColor;
+             b.BackColor=(b==search || Array.IndexOf(portActions,b)>=0)?card:BackColor;
              b.Fill=b.Primary?accent:field; b.Edge=b.Primary?accent:edge;
              if(b.Primary) b.ForeColor=hc?SystemColors.HighlightText:dark?Color.Black:Color.White;
           }
@@ -161,8 +165,8 @@ partial class Program {
           }
        }
        foreach(Control c in ipPanel.Controls) {
-          c.BackColor=card; c.ForeColor=ForeColor;
-          if(c is CopyButton) ((CopyButton)c).FlatAppearance.MouseOverBackColor=Mix(card,ForeColor,9);
+          c.BackColor=BackColor; c.ForeColor=ForeColor;
+          if(c is CopyButton) ((CopyButton)c).FlatAppearance.MouseOverBackColor=Mix(BackColor,ForeColor,9);
        }
        Invalidate(true);
     }
@@ -172,22 +176,22 @@ partial class Program {
        var g=e.Graphics;
        int left=12, width=ClientSize.Width-25;
        if(Icon!=null) g.DrawIcon(Icon,new Rectangle(startup.Left,appName.Top+4,18,18));
-       Round(g,new Rectangle(left,sender.Top-12,width,ipPanel.Bottom-sender.Top+22),8,card,edge);
-       int bottom=port.Bottom;
+       Round(g,new Rectangle(left,sender.Top-12,width,sender.Height+24),8,card,edge);
+       int bottom=sender.Checked?sendPort.Bottom:port.Bottom;
        foreach(var input in inputs) if(input.Visible) bottom=input.Bottom;
-       Round(g,new Rectangle(left,destination.Top-19,width,bottom-destination.Top+37),8,card,edge);
+       Round(g,new Rectangle(left,destination.Top-15,width,bottom-destination.Top+31),8,card,edge);
        Round(g,new Rectangle(left,device.Top-15,width,(sender.Checked?device.Bottom:buffer.Bottom)-device.Top+33),8,card,edge);
        Round(g,new Rectangle(left,securityKey.Top-19,width,securityKey.Height+38),8,card,edge);
        using(var p=new Pen(edge)) {
-          g.DrawLine(p,left+12,ipPanel.Top-6,ClientSize.Width-left-12,ipPanel.Top-6);
+          if(sender.Checked) g.DrawLine(p,left+12,sendPort.Top-10,ClientSize.Width-left-12,sendPort.Top-10);
           foreach(var input in new[]{port,inputs[1],inputs[2],buffer})
-             if(input.Visible && input.Top>destination.Top)
+             if(input.Visible && input.Top>port.Top)
                 g.DrawLine(p,left+12,input.Top-14,ClientSize.Width-left-12,input.Top-14);
        }
-       foreach(Control c in new Control[]{securityKey,destination,port,inputs[1],inputs[2],device,buffer}) {
+       foreach(Control c in new Control[]{securityKey,destination,sendPort,port,inputs[1],inputs[2],device,buffer}) {
           if(!c.Visible) continue;
-          int pad=c==device?6:8;
-          int top=c.Top-(c==device?3:7);
+          int pad=c is ComboBox?6:8;
+          int top=c.Top-(c is ComboBox?3:7);
           var r=new Rectangle(c.Left-pad,top,c.Width+2*pad,33);
           Round(g,r,5,field,c.ContainsFocus?accent:edge);
           using(var p=new Pen(c.ContainsFocus?accent:Mix(edge,ForeColor,25),c.ContainsFocus?2:1))

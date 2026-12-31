@@ -158,6 +158,16 @@ partial class Program {
        return true;
     }
  }
+ static void ShowSettings(Settings dialog,bool externalLaunch) {
+    if(externalLaunch) {
+       // A second launch can leave Explorer in front of the resident process.
+       dialog.TopMost=true;
+       dialog.Shown+=delegate { dialog.TopMost=false; };
+    }
+    // A parameterless ShowDialog can pick the five-second sharing popup as
+    // its native owner. Pass a zero handle so disposing it cannot close Settings.
+    dialog.ShowDialog(new NativeWindow());
+ }
  // null = ordinary exit, true = restart after Apply, false = restart after OK.
  static bool? RunTrayWindow(Config initial,EventWaitHandle show,EventWaitHandle stop) {
     bool? restart=null;
@@ -204,7 +214,7 @@ partial class Program {
        };
        menu.Opening+=delegate { updateMenu(); };
        Settings dialog=null;
-       Action edit=delegate {
+       Action<bool> edit=delegate(bool externalLaunch) {
           if(dialog!=null) {
              if(dialog.WindowState==FormWindowState.Minimized) dialog.WindowState=FormWindowState.Normal;
              dialog.BringToFront();
@@ -218,7 +228,7 @@ partial class Program {
                 dialog.Shown+=delegate { LogTray("Settings shown"); };
                 TestRestartDialog(dialog);
 #endif
-                dialog.ShowDialog();
+                sharing.ShowSettings(dialog,externalLaunch);
                 if(dialog.RestartRequired) {
                    restart=dialog.ReopenSettings;
                    Application.ExitThread();
@@ -227,7 +237,7 @@ partial class Program {
           } catch(Exception e) { MessageBox.Show(e.Message,"AudioBridge"); }
           finally { dialog=null; }
        };
-       menu.Items.Add("Settings...",null,delegate { edit(); });
+       menu.Items.Add("Settings...",null,delegate { edit(false); });
        menu.Items.Add(new ToolStripSeparator());
        var exit=menu.Items.Add("Exit",null,delegate {
           if(dialog!=null) dialog.Close();
@@ -269,7 +279,7 @@ partial class Program {
           if(state!=previousState) { LogTray(tray.Text); previousState=state; }
           if(Environment.TickCount-startTick>10000) { exit.PerformClick(); return; }
 #endif
-          if(show.WaitOne(0)) edit();
+          if(show.WaitOne(0)) edit(true);
        };
        try {
           try {
@@ -318,7 +328,7 @@ partial class Program {
              LogTray("Multi-port tray cycle and direct selection passed");
           }
 #endif
-          if(active==null) edit();
+          if(active==null) edit(false);
           if(active!=null && !restart.HasValue && !stop.WaitOne(0)) Application.Run();
        } finally {
           if(stats!=null) stats.Dispose();

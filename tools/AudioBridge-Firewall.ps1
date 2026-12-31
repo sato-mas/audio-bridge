@@ -182,6 +182,18 @@ if (Test-Path -LiteralPath $settings) {
             if ($null -ne $extra -and $extra -ne 0) { $savedPorts+=$extra }
         }
     }
+    $savedRole=if ($cfg.Sender) { 'Sender' } else { 'Receiver' }
+    if ($Apply -and $Role -and $Role -ne $savedRole) {
+        throw @"
+Firewall role mismatch.
+
+Saved role     : $savedRole
+Specified role : $Role
+
+Use -Role $savedRole or change the mode in AudioBridge Settings first.
+No firewall rules were changed.
+"@
+    }
     if (!$PSBoundParameters.ContainsKey('Port')) { $Port=$savedPorts }
 }
 $ports=@(Get-BridgePorts $Port)
@@ -191,8 +203,25 @@ $current=@(Get-BridgeAllows ActiveStore)
 $current | Format-List
 if (!$Apply) { Write-Output 'Audit only. No changes made.'; return }
 if (!$Role) { throw 'Specify -Role Sender or -Role Receiver.' }
-if ($cfg -and ($cfg.Sender -ne ($Role -eq 'Sender') -or @($savedPorts | Where-Object { $_ -notin $ports }).Count)) {
-    throw "Match the saved role and include all active saved ports ($($savedPorts -join ',')). Check AudioBridge Settings first."
+if ($cfg) {
+    $missingPorts=@($savedPorts | Where-Object { $_ -notin $ports })
+    if ($missingPorts.Count) {
+        $hint=if ($cfg.Sender) {
+            'Omit -Port to use the saved destination port, or change it in AudioBridge Settings first.'
+        } else {
+            'Change the receiver ports in AudioBridge Settings first, or include all saved receiver ports.'
+        }
+        throw @"
+Firewall port mismatch.
+
+Saved $($savedRole.ToLowerInvariant()) ports : $($savedPorts -join ',')
+Specified ports      : $($ports -join ',')
+Missing ports        : $($missingPorts -join ',')
+
+$hint
+No firewall rules were changed.
+"@
+    }
 }
 if ($Role -eq 'Receiver') {
     if ($profiles.NetworkCategory -notcontains 'Private') { throw 'No active Private network.' }

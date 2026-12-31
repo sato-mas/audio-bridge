@@ -40,12 +40,12 @@ partial class Program {
     }
  }
 
- sealed class SharingNotifications:IDisposable {
+ sealed partial class SharingNotifications:IDisposable {
     readonly SharingState state=new SharingState();
     int lastResume=Volatile.Read(ref resumeCount);
     volatile bool locked;
     int unlocked;
-    SharingPopup popup;
+    SharingPopup popup,previousWindow;
     readonly Stopwatch visible=new Stopwatch();
     public SharingNotifications() { SystemEvents.SessionSwitch+=SessionChanged; }
     void SessionChanged(object sender,SessionSwitchEventArgs e) {
@@ -55,8 +55,23 @@ partial class Program {
           locked=false;
        }
     }
+    public void ShowSettings(Settings dialog,bool externalLaunch) {
+       // WinForms can restore the previously active window as ShowDialog unwinds.
+       // Keep only that window alive, even if a new notification replaces it.
+       previousWindow=popup;
+       try { Program.ShowSettings(dialog,externalLaunch); }
+       finally {
+          var previous=previousWindow;
+          previousWindow=null;
+          if(previous!=null && previous!=popup) previous.Dispose();
+       }
+    }
     void Dismiss() {
-       if(popup!=null) { popup.Dispose(); popup=null; }
+       var current=popup;
+       popup=null;
+       if(current==null || current.IsDisposed) return;
+       if(current==previousWindow) current.Hide();
+       else current.Dispose();
     }
     public void Update(Config config) {
        int resume=Volatile.Read(ref resumeCount);
@@ -68,8 +83,16 @@ partial class Program {
        if(!notify) return;
        Dismiss();
        popup=new SharingPopup(config.Host+":"+config.Port);
+       popup.FormClosing+=OnPopupClosing;
        popup.Show();
        visible.Restart();
+    }
+    void OnPopupClosing(object sender,FormClosingEventArgs e) {
+       if(sender!=popup) return;
+       if(sender==previousWindow && e.CloseReason==CloseReason.UserClosing) {
+          e.Cancel=true;
+          Dismiss();
+       } else popup=null;
     }
     public void Dispose() {
        SystemEvents.SessionSwitch-=SessionChanged;
